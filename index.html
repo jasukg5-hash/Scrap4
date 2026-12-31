@@ -195,10 +195,13 @@
     <div id="ai_personas_box" class="sec-body hidden">
       <div id="persona_list"></div>
       <div class="row">
+        <button class="primary" onclick="newPersona()">＋ New Character</button>
         <input id="p_id" type="hidden">
         <input id="p_name" placeholder="Name (e.g. Aryan / Leah)">
         <input id="p_age" placeholder="Age (e.g. 23)">
         <input id="p_country" placeholder="Country (e.g. India)">
+        <select id="p_gender"><option value="unspecified">Gender: Unspecified</option><option value="male">Male</option><option value="female">Female</option><option value="non-binary">Non-binary</option></select>
+        <select id="p_style"><option value="none">Behaviour: None (prompt only)</option><option value="friendly">Friendly</option><option value="funny">Funny</option><option value="romantic">Romantic</option><option value="sarcastic">Sarcastic</option><option value="smart">Smart</option></select>
       </div>
       <div class="row"><input id="p_bio" placeholder="Short bio / hobbies"></div>
       <div class="row"><textarea id="p_prompt" rows="2" placeholder="Character prompt (e.g. witty, sarcastic, smart, kind heart)"></textarea></div>
@@ -256,6 +259,22 @@
       <div class="row"><textarea id="grp_ai_overrides" rows="2" placeholder='Group per-user overrides JSON e.g. {"balen":"funny"}'></textarea></div>
     </div>
 
+    <div class="sec-hdr" onclick="toggleSection('ai_advanced_box')">⚙️ Advanced reply safety & style ▾</div>
+    <div id="ai_advanced_box" class="sec-body hidden">
+      <div class="row">
+        <label>Min gap (sec)<input type="number" id="ai_min_gap" value="15" min="0" max="3600"></label>
+        <label>Hourly cap<input type="number" id="ai_hour_cap" value="60" min="1" max="1000"></label>
+        <label>Max words<input type="number" id="ai_word_cap" value="18" min="1" max="100"></label>
+      </div>
+      <div class="row">
+        <label>Emoji %<input type="number" id="ai_emoji" value="15" min="0" max="100"></label>
+        <label>Sticker %<input type="number" id="ai_sticker" value="5" min="0" max="100"></label>
+        <label><input type="checkbox" id="ai_quiet"> Quiet hours</label>
+        <input type="number" id="ai_quiet_start" value="23" min="0" max="23" title="Quiet start hour">
+        <input type="number" id="ai_quiet_end" value="7" min="0" max="23" title="Quiet end hour">
+      </div>
+      <div class="row"><label><input type="checkbox" id="ai_ignore_cmds" checked> Ignore bots/commands</label><label><input type="checkbox" id="ai_lang_match" checked> Match language</label></div>
+    </div>
     <div class="row" style="margin-top:8px;">
       <input type="number" id="ai_dur" value="60" min="1" style="max-width:85px;" title="Minutes">
       <label style="font-size:12px;"><input type="checkbox" id="ai_strip_punct" checked> Strip . - _ signs</label>
@@ -277,6 +296,12 @@
         <button onclick="loadAiLogs()">Refresh</button>
         <button class="red" onclick="clearAiLogs()">Clear</button>
       </div>
+    </div>
+    <div class="row">
+      <select id="log_account" onchange="loadAiLogs()"><option value="">All accounts</option></select>
+      <select id="log_type" onchange="renderAiLogs()"><option value="">All types</option><option>DM</option><option>GROUP</option><option>GROUP_AUTO</option></select>
+      <select id="log_time" onchange="renderAiLogs()"><option value="all">All time</option><option value="today">Today</option></select>
+      <input id="log_group" placeholder="Filter group/chat..." oninput="renderAiLogs()">
     </div>
     <div id="ai_logs_box" class="log-box"></div>
   </div>
@@ -497,7 +522,9 @@ async function loadAccounts() {
 function selectAccount(id) {
   activeAccountId = id;
   localStorage.setItem("tg_active_acc", id);
-  loadAccounts().then(loadAccountAiConfig);
+  document.getElementById("groups_box").innerHTML = ""; document.getElementById("groups_box").classList.add("hidden");
+  document.getElementById("grp_count").innerText = "0";
+  loadAccounts().then(async()=>{await loadPersonas(); await loadAccountAiConfig(); await loadAiLogs();});
   setStatus("Active account switched.");
 }
 
@@ -526,7 +553,7 @@ async function logoutAccount(id) { await fetch(`/api/accounts/${id}`, { method: 
 
 // --- PERSONAS ---
 async function loadPersonas() {
-  const res = await fetch("/api/personas", { headers: authHeaders() });
+  const res = await fetch(`/api/personas?account_id=${encodeURIComponent(activeAccountId || "")}`, { headers: authHeaders() });
   if (!res.ok) return;
   const data = await res.json();
   allPersonas = data.personas || [];
@@ -543,6 +570,8 @@ async function loadPersonas() {
     </div>`).join("");
 }
 
+function newPersona() { ["p_id","p_name","p_age","p_country","p_bio","p_prompt"].forEach(id => document.getElementById(id).value=""); document.getElementById("p_gender").value="unspecified"; document.getElementById("p_style").value="none"; }
+
 function editPersona(id) {
   const p = allPersonas.find(x => x.id === id); if (!p) return;
   document.getElementById("p_id").value = p.id;
@@ -551,10 +580,11 @@ function editPersona(id) {
   document.getElementById("p_country").value = p.country || "";
   document.getElementById("p_bio").value = p.bio || "";
   document.getElementById("p_prompt").value = p.system_prompt || "";
+  document.getElementById("p_gender").value = p.gender || "unspecified"; document.getElementById("p_style").value = p.style || "none";
 }
 
 async function savePersona() {
-  const res = await fetch("/api/personas", {
+  const res = await fetch(`/api/personas?account_id=${encodeURIComponent(activeAccountId || "")}`, {
     method: "POST", headers: authHeaders(),
     body: JSON.stringify({
       id: document.getElementById("p_id").value,
@@ -562,6 +592,8 @@ async function savePersona() {
       age: document.getElementById("p_age").value,
       country: document.getElementById("p_country").value,
       bio: document.getElementById("p_bio").value,
+      gender: document.getElementById("p_gender").value,
+      style: document.getElementById("p_style").value,
       system_prompt: document.getElementById("p_prompt").value
     })
   });
@@ -573,7 +605,7 @@ async function savePersona() {
 }
 
 async function deletePersona(id) {
-  await fetch(`/api/personas/${id}`, { method: "DELETE", headers: authHeaders() });
+  await fetch(`/api/personas/${id}?account_id=${encodeURIComponent(activeAccountId || "")}`, { method: "DELETE", headers: authHeaders() });
   await loadPersonas();
 }
 
@@ -610,6 +642,16 @@ async function loadAccountAiConfig() {
   document.getElementById("ai_dur").value = c.duration_minutes || 60;
   document.getElementById("ai_strip_punct").checked = c.strip_ai_punctuation !== false;
   document.getElementById("ai_typing").checked = c.typing_simulation !== false;
+  document.getElementById("ai_min_gap").value = c.min_reply_gap_sec ?? 15;
+  document.getElementById("ai_hour_cap").value = c.max_replies_per_hour ?? 60;
+  document.getElementById("ai_word_cap").value = c.max_reply_words ?? 18;
+  document.getElementById("ai_emoji").value = Math.round((c.emoji_chance ?? .15)*100);
+  document.getElementById("ai_sticker").value = Math.round((c.sticker_chance ?? .05)*100);
+  document.getElementById("ai_quiet").checked = !!c.quiet_hours_enabled;
+  document.getElementById("ai_quiet_start").value = c.quiet_hours_start ?? 23;
+  document.getElementById("ai_quiet_end").value = c.quiet_hours_end ?? 7;
+  document.getElementById("ai_ignore_cmds").checked = c.ignore_bots_and_cmds !== false;
+  document.getElementById("ai_lang_match").checked = c.reply_language_match !== false;
 }
 
 async function saveAccountAiConfig() {
@@ -647,7 +689,17 @@ async function saveAccountAiConfig() {
     duration_minutes: Number(document.getElementById("ai_dur").value) || 60,
     strip_ai_punctuation: document.getElementById("ai_strip_punct").checked,
     typing_simulation: document.getElementById("ai_typing").checked,
-    min_delay_sec: 2, max_delay_sec: 6, cooldown_per_user_sec: 4
+    min_delay_sec: 2, max_delay_sec: 6, cooldown_per_user_sec: 4,
+    min_reply_gap_sec: Number(document.getElementById("ai_min_gap").value)||15,
+    max_replies_per_hour: Number(document.getElementById("ai_hour_cap").value)||60,
+    max_reply_words: Number(document.getElementById("ai_word_cap").value)||18,
+    emoji_chance: Number(document.getElementById("ai_emoji").value)/100,
+    sticker_chance: Number(document.getElementById("ai_sticker").value)/100,
+    quiet_hours_enabled: document.getElementById("ai_quiet").checked,
+    quiet_hours_start: Number(document.getElementById("ai_quiet_start").value)||0,
+    quiet_hours_end: Number(document.getElementById("ai_quiet_end").value)||0,
+    ignore_bots_and_cmds: document.getElementById("ai_ignore_cmds").checked,
+    reply_language_match: document.getElementById("ai_lang_match").checked
   };
   const res = await fetch(`/api/ai/account/${activeAccountId}/config`, { method: "POST", headers: authHeaders(), body: JSON.stringify(payload) });
   setStatus(res.ok ? "Account AI config saved." : "Failed to save AI config.");
@@ -667,21 +719,36 @@ async function stopAiForAccount() {
   setStatus("Stopping AI...");
 }
 
+let cachedAiLogs = [];
 async function loadAiLogs() {
-  const res = await fetch("/api/ai/logs", { headers: authHeaders() });
+  const accountsRes = await fetch("/api/accounts", {headers:authHeaders()});
+  if (accountsRes.ok) {
+    const ac = (await accountsRes.json()).accounts || [];
+    const sel = document.getElementById("log_account");
+    const current = sel.value;
+    sel.innerHTML = '<option value="">All accounts</option>' + ac.map(a=>`<option value="${a.id}">${a.label}</option>`).join("");
+    sel.value = current;
+  }
+  const aid = document.getElementById("log_account").value || "";
+  const res = await fetch(`/api/ai/logs${aid ? "?account_id="+encodeURIComponent(aid) : ""}`, { headers: authHeaders() });
   if (!res.ok) return;
-  const data = await res.json();
-  const box = document.getElementById("ai_logs_box");
-  box.innerHTML = (data.logs || []).map(l => `
-    <div class="log-item">
-      <b>[${l.time}] ${l.type} • ${l.account}</b> • ${l.where} → <i>${l.user}</i> (${l.persona}/${l.style})<br>
-      <span style="color:#aaa;">In: ${l.incoming || '-'}</span><br>
-      <span style="color:${l.status === 'SENT' ? '#69f0ae' : '#ff6e6e'};">Out (${l.status}): ${l.reply || l.error}</span>
-    </div>`).join("") || "No AI reply logs yet.";
+  cachedAiLogs = (await res.json()).logs || [];
+  renderAiLogs();
+}
+function renderAiLogs() {
+  const type = document.getElementById("log_type").value;
+  const group = document.getElementById("log_group").value.toLowerCase();
+  const today = new Date().toLocaleDateString();
+  const onlyToday = document.getElementById("log_time").value === "today";
+  const rows = cachedAiLogs.filter(l => (!type || l.type===type) && (!group || String(l.where||"").toLowerCase().includes(group)) && (!onlyToday || new Date(l.time.replace(" ","T")+"Z").toLocaleDateString()===today));
+  document.getElementById("ai_logs_box").innerHTML = rows.map(l => `
+    <div class="log-item"><b>[${l.time}] ${l.type} • ${l.account}</b> • ${l.where} → <i>${l.user}</i> (${l.persona}/${l.style})<br>
+    <span style="color:#aaa;">In: ${l.incoming || '-'}</span><br>
+    <span style="color:${l.status === 'SENT' ? '#69f0ae' : '#ff6e6e'};">Out (${l.status}): ${l.reply || l.error}</span></div>`).join("") || "No matching AI reply logs.";
 }
 
 async function clearAiLogs() {
-  await fetch("/api/ai/logs", { method: "DELETE", headers: authHeaders() });
+  await fetch(`/api/ai/logs?account_id=${encodeURIComponent(activeAccountId || "")}`, { method: "DELETE", headers: authHeaders() });
   await loadAiLogs();
 }
 
@@ -761,7 +828,7 @@ async function runScrape() {
   setStatus(`Saved "${data.title}" | Excluded=${data.excluded_count}`);
 }
 async function loadSaves() {
-  const res = await fetch("/api/saves", { headers: authHeaders() });
+  const res = await fetch(`/api/saves?account_id=${encodeURIComponent(activeAccountId || "")}`, { headers: authHeaders() });
   const data = await res.json();
   const saves = data.saves || [];
   document.getElementById("save_count").innerText = saves.length;

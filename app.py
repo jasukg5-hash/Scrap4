@@ -21,7 +21,7 @@ from telethon import TelegramClient, events
 from telethon.errors import FloodWaitError, PeerFloodError, SessionPasswordNeededError, UserPrivacyRestrictedError
 from telethon.sessions import StringSession
 from telethon.tl.functions.channels import GetParticipantsRequest
-from telethon.tl.functions.messages import GetDialogsRequest
+from telethon.tl.functions.messages import GetDialogsRequest, GetStickersRequest
 from telethon.tl.types import (
     ChannelParticipantsAdmins,
     InputPeerChannel,
@@ -79,6 +79,9 @@ AI_ACCOUNT_TASKS: dict[str, asyncio.Task] = {}
 
 # Global AI conversation memory (short-term): (account_id, chat_id) -> list[{"role": "user"|"model", "text": str}]
 CHAT_MEMORY: dict[str, list[dict]] = {}
+AI_ACCOUNT_LOCKS: dict[str, asyncio.Lock] = {}
+AI_LAST_REPLY_TS: dict[str, float] = {}
+AI_REPLY_TIMES: dict[str, list[float]] = {}
 
 
 # --- STORAGE LAYER (PostgreSQL if DATABASE_URL is set, else local JSON) ---
@@ -188,8 +191,9 @@ def get_api_config() -> dict:
     return cfg
 
 
-def get_personas() -> list[dict]:
-    personas = kv_get("ai_personas", None)
+def get_personas(account_id: str | None = None) -> list[dict]:
+    key = f"account_personas:{account_id}" if account_id else "ai_personas"
+    personas = kv_get(key, None)
     if personas is None:
         personas = [
             {
@@ -202,7 +206,7 @@ def get_personas() -> list[dict]:
                 "system_prompt": "You are a real human chatting casually on Telegram. Be warm, witty, natural, and keep replies short like a real person texting.",
             }
         ]
-        kv_set("ai_personas", personas)
+        kv_set(key, personas)
     return personas
 
 
@@ -245,6 +249,16 @@ def get_account_ai_config(account_id: str) -> dict:
         "max_delay_sec": 6,
         "strip_ai_punctuation": True,
         "cooldown_per_user_sec": 5,
+        "min_reply_gap_sec": 15,
+        "max_replies_per_hour": 60,
+        "quiet_hours_enabled": False,
+        "quiet_hours_start": 23,
+        "quiet_hours_end": 7,
+        "ignore_bots_and_cmds": True,
+        "max_reply_words": 18,
+        "reply_language_match": True,
+        "emoji_chance": 0.15,
+        "sticker_chance": 0.05,
     }
 
 
@@ -255,11 +269,12 @@ def save_account_ai_config(account_id: str, cfg: dict) -> None:
 
 
 def append_ai_reply_log(entry: dict) -> None:
-    logs = kv_get("ai_reply_logs", [])
+    key = f"account_ai_logs:{entry.get('account_id', 'default')}"
+    logs = kv_get(key, [])
     logs.insert(0, entry)
     if len(logs) > 300:
         logs = logs[:300]
-    kv_set("ai_reply_logs", logs)
+    kv_set(key, logs)
 
 
 def is_token_valid(token: str) -> bool:
@@ -529,10 +544,12 @@ async def generate_ai_reply(
     p_country = persona.get("country") or ""
     p_bio = persona.get("bio") or ""
     p_sys = persona.get("system_prompt") or ""
+    p_gender = persona.get("gender", "unspecified")
     style_desc = STYLE_PROMPTS.get(style, STYLE_PROMPTS["friendly"])
 
     rules = [
         f"Your name is {p_name}.",
+        f"Gender: {p_gender}." if p_gender != "unspecified" else "",
         f"Age: {p_age}." if p_age else "",
         f"Country: {p_country}." if p_country else "",
         f"Background: {p_bio}." if p_bio else "",
@@ -611,6 +628,7 @@ class PersonaModel(BaseModel):
     country: str = ""
     bio: str = ""
     style: str = "friendly"
+    gender: str = "unspecified"
     system_prompt: str = ""
 
 
@@ -656,6 +674,16 @@ class AccountAiConfigUpdate(BaseModel):
     max_delay_sec: int = 6
     strip_ai_punctuation: bool = True
     cooldown_per_user_sec: int = 5
+    min_reply_gap_sec: int = 15
+    max_replies_per_hour: int = 60
+    quiet_hours_enabled: bool = False
+    quiet_hours_start: int = 23
+    quiet_hours_end: int = 7
+    ignore_bots_and_cmds: bool = True
+    max_reply_words: int = 18
+    reply_language_match: bool = True
+    emoji_chance: float = 0.15
+    sticker_chance: float = 0.05
 
 
 class AiStartRequest(BaseModel):
@@ -863,7 +891,9 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                     return
 
                 sender = await event.get_sender()
-                if not isinstance(sender, User) or sender.bot or sender.id == me.id:
+                if not isinstance(sender, User) or sender.id == me.id:
+                    return
+                if cfg.get("ignore_bots_and_cmds", True) and (sender.bot or (event.raw_text or "").lstrip().startswith(("/", "!"))):
                     return
 
                 # Per-user cooldown
@@ -887,11 +917,13 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                 chat_obj = await event.get_chat()
                 chat_title = getattr(chat_obj, "title", None) or ("Private DM" if not is_group else str(event.chat_id))
 
-                personas = {p["id"]: p for p in get_personas()}
+                personas = {p["id"]: p for p in get_personas(account_id)}
                 persona = personas.get(sub.get("persona_id")) or next(iter(personas.values()), {"name": acc_name})
 
                 overrides = {str(k).lower().lstrip("@"): v for k, v in (sub.get("user_style_overrides") or {}).items()}
                 style = overrides.get(uname.lower()) or overrides.get(str(sender.id)) or sub.get("default_style", "friendly")
+                if style == "none":
+                    style = persona.get("style", "friendly") or "friendly"
 
                 mem_key = f"{account_id}:{event.chat_id}:{sender.id}"
                 history = CHAT_MEMORY.setdefault(mem_key, [])
@@ -933,6 +965,7 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                     append_ai_reply_log({
                         "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                         "account": acc_name,
+                        "account_id": account_id,
                         "type": "GROUP" if is_group else "DM",
                         "where": chat_title,
                         "user": f"{sname} (@{uname})" if uname else sname,
@@ -955,7 +988,44 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                         pass
 
                 try:
-                    await event.reply(reply_text)
+                    lock = AI_ACCOUNT_LOCKS.setdefault(account_id, asyncio.Lock())
+                    async with lock:
+                        latest_cfg = get_account_ai_config(account_id)
+                        gap = max(0, min(3600, int(latest_cfg.get("min_reply_gap_sec", 15))))
+                        elapsed = time.time() - AI_LAST_REPLY_TS.get(account_id, 0)
+                        if elapsed < gap:
+                            await asyncio.sleep(gap - elapsed)
+                        now = time.time()
+                        reply_times = [t for t in AI_REPLY_TIMES.get(account_id, []) if now - t < 3600]
+                        cap = max(1, int(latest_cfg.get("max_replies_per_hour", 60)))
+                        if len(reply_times) >= cap:
+                            return
+                        if latest_cfg.get("quiet_hours_enabled"):
+                            local_hour = datetime.now().hour
+                            start_h, end_h = int(latest_cfg.get("quiet_hours_start", 23)), int(latest_cfg.get("quiet_hours_end", 7))
+                            quiet = (start_h <= local_hour < end_h) if start_h < end_h else (local_hour >= start_h or local_hour < end_h)
+                            if quiet:
+                                return
+                        sticker_sent = False
+                        sticker_chance = max(0.0, min(1.0, float(latest_cfg.get("sticker_chance", 0))))
+                        emoji_chance = max(0.0, min(1.0, float(latest_cfg.get("emoji_chance", 0))))
+                        if random.random() < sticker_chance:
+                            try:
+                                stickers = await client(GetStickersRequest(emoticon="🙂", hash=0))
+                                docs = getattr(stickers, "documents", []) or []
+                                if docs:
+                                    await client.send_file(event.chat_id, random.choice(docs), reply_to=event.message)
+                                    sticker_sent = True
+                            except Exception:
+                                sticker_sent = False
+                        if not sticker_sent:
+                            if emoji_chance and random.random() < emoji_chance:
+                                reply_text += random.choice([" 🙂", " 😂", " ❤️", " 👍", " 😄"])
+                            max_words = max(1, int(latest_cfg.get("max_reply_words", 18)))
+                            reply_text = " ".join(reply_text.split()[:max_words])
+                            await event.reply(reply_text)
+                        AI_LAST_REPLY_TS[account_id] = time.time()
+                        AI_REPLY_TIMES[account_id] = reply_times + [AI_LAST_REPLY_TS[account_id]]
                     last_user_reply_ts[sender.id] = time.time()
                     state["replies_sent"] += 1
                     history.append({"role": "user", "text": f"{sname}: {text}"})
@@ -965,6 +1035,7 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                     append_ai_reply_log({
                         "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                         "account": acc_name,
+                        "account_id": account_id,
                         "type": "GROUP" if is_group else "DM",
                         "where": chat_title,
                         "user": f"{sname} (@{uname})" if uname else sname,
@@ -981,6 +1052,7 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                     append_ai_reply_log({
                         "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                         "account": acc_name,
+                        "account_id": account_id,
                         "type": "GROUP" if is_group else "DM",
                         "where": chat_title,
                         "user": f"{sname} (@{uname})" if uname else sname,
@@ -1001,7 +1073,7 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                     interval = max(20, int(gsub.get("force_group_interval_sec", 180)))
                     if time.time() - last_force_ts >= interval:
                         gid = random.choice(gsub["force_group_ids"])
-                        personas = {p["id"]: p for p in get_personas()}
+                        personas = {p["id"]: p for p in get_personas(account_id)}
                         persona = personas.get(gsub.get("persona_id")) or next(iter(personas.values()), {"name": acc_name})
                         msg, err = await generate_ai_reply(
                             user_text="start a fun casual topic in this group chat",
@@ -1016,11 +1088,26 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                         )
                         if msg and not err:
                             try:
-                                await client.send_message(PeerChannel(int(gid)), msg)
+                                lock = AI_ACCOUNT_LOCKS.setdefault(account_id, asyncio.Lock())
+                                async with lock:
+                                    latest_cfg = get_account_ai_config(account_id)
+                                    gap = max(0, min(3600, int(latest_cfg.get("min_reply_gap_sec", 15))))
+                                    elapsed = time.time() - AI_LAST_REPLY_TS.get(account_id, 0)
+                                    if elapsed < gap:
+                                        await asyncio.sleep(gap - elapsed)
+                                    now = time.time()
+                                    times = [t for t in AI_REPLY_TIMES.get(account_id, []) if now - t < 3600]
+                                    if len(times) >= max(1, int(latest_cfg.get("max_replies_per_hour", 60))):
+                                        last_force_ts = time.time()
+                                        continue
+                                    await client.send_message(PeerChannel(int(gid)), msg)
+                                    AI_LAST_REPLY_TS[account_id] = time.time()
+                                    AI_REPLY_TIMES[account_id] = times + [AI_LAST_REPLY_TS[account_id]]
                                 state["group_msgs_sent"] += 1
                                 append_ai_reply_log({
                                     "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                                     "account": acc_name,
+                        "account_id": account_id,
                                     "type": "GROUP_AUTO",
                                     "where": str(gid),
                                     "user": "(conversation starter)",
@@ -1308,13 +1395,13 @@ async def api_test_gemini():
 # --- PERSONA CRUD ---
 
 @app.get("/api/personas", dependencies=[Depends(require_auth)])
-async def list_personas():
-    return {"personas": get_personas()}
+async def list_personas(account_id: str = ""):
+    return {"personas": get_personas(account_id or None)}
 
 
 @app.post("/api/personas", dependencies=[Depends(require_auth)])
-async def upsert_persona(req: PersonaModel):
-    personas = get_personas()
+async def upsert_persona(req: PersonaModel, account_id: str = ""):
+    personas = get_personas(account_id or None)
     pid = req.id.strip() or f"p_{secrets.token_hex(4)}"
     entry = {
         "id": pid,
@@ -1323,18 +1410,19 @@ async def upsert_persona(req: PersonaModel):
         "country": req.country.strip(),
         "bio": req.bio.strip(),
         "style": req.style.strip() or "friendly",
+        "gender": req.gender,
         "system_prompt": req.system_prompt.strip(),
     }
     personas = [p for p in personas if p["id"] != pid]
     personas.append(entry)
-    kv_set("ai_personas", personas)
+    kv_set(f"account_personas:{account_id}" if account_id else "ai_personas", personas)
     return {"persona": entry, "personas": personas}
 
 
 @app.delete("/api/personas/{pid}", dependencies=[Depends(require_auth)])
-async def delete_persona(pid: str):
-    personas = [p for p in get_personas() if p["id"] != pid]
-    kv_set("ai_personas", personas)
+async def delete_persona(pid: str, account_id: str = ""):
+    personas = [p for p in get_personas(account_id or None) if p["id"] != pid]
+    kv_set(f"account_personas:{account_id}" if account_id else "ai_personas", personas)
     return {"personas": personas}
 
 
@@ -1490,13 +1578,16 @@ async def api_all_ai_status():
 
 
 @app.get("/api/ai/logs", dependencies=[Depends(require_auth)])
-async def api_get_ai_logs():
-    return {"logs": kv_get("ai_reply_logs", [])}
+async def api_get_ai_logs(account_id: str = ""):
+    if account_id:
+        return {"logs": kv_get(f"account_ai_logs:{account_id}", [])}
+    return {"logs": [x for a in get_accounts() for x in kv_get(f"account_ai_logs:{a['id']}", [])]}
 
 
 @app.delete("/api/ai/logs", dependencies=[Depends(require_auth)])
-async def api_clear_ai_logs():
-    kv_set("ai_reply_logs", [])
+async def api_clear_ai_logs(account_id: str = ""):
+    if account_id:
+        kv_set(f"account_ai_logs:{account_id}", [])
     return {"cleared": True}
 
 
@@ -1531,7 +1622,8 @@ async def scrape_groups(payload: ScrapeRequest):
     acc = get_account_or_404(payload.account_id)
     all_members: dict[int, dict] = {}
     errors: list[str] = []
-    cache = kv_get("group_members_cache", {})
+    cache_all = kv_get("group_members_cache", {})
+    cache = cache_all.get(payload.account_id, {})
 
     async with make_client(acc) as client:
         me = await client.get_me()
@@ -1566,10 +1658,13 @@ async def scrape_groups(payload: ScrapeRequest):
                     errors.append(f"exclude {ex_err}")
                 excluded_ids = set(ex_members.keys())
                 cache[ex_key] = {"title": payload.exclude_group_title or ex_key, "user_ids": list(excluded_ids), "updated_at": datetime.now(timezone.utc).isoformat()}
-                kv_set("group_members_cache", cache)
+                cache_all[payload.account_id] = cache
+                kv_set("group_members_cache", cache_all)
 
     if payload.dedupe_with_saved:
         for s in kv_get("saved_scrapes", []):
+            if s.get("account_id") != payload.account_id:
+                continue
             for u in s.get("users", []):
                 excluded_ids.add(int(u["id"]))
 
@@ -1589,8 +1684,11 @@ async def scrape_groups(payload: ScrapeRequest):
 
 
 @app.get("/api/saves", dependencies=[Depends(require_auth)])
-async def list_saves():
-    return {"saves": [{"id": s["id"], "title": s["title"], "created_at": s["created_at"], "days": s.get("days", 0), "total": len(s.get("users", [])), "shortlist_count": len(s.get("shortlist_ids", [])), "clicked_count": len(s.get("clicked_ids", []))} for s in kv_get("saved_scrapes", [])]}
+async def list_saves(account_id: str = ""):
+    saves = kv_get("saved_scrapes", [])
+    if account_id:
+        saves = [s for s in saves if s.get("account_id") == account_id]
+    return {"saves": [{"id": s["id"], "title": s["title"], "account_id": s.get("account_id", ""), "created_at": s["created_at"], "days": s.get("days", 0), "total": len(s.get("users", [])), "shortlist_count": len(s.get("shortlist_ids", [])), "clicked_count": len(s.get("clicked_ids", []))} for s in saves]}
 
 
 @app.get("/api/saves/{save_id}", dependencies=[Depends(require_auth)])
