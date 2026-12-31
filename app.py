@@ -51,7 +51,7 @@ ENV_API_HASH = os.environ.get("API_HASH", "")
 ENV_TG_SESSION = os.environ.get("TG_SESSION", "")
 ENV_APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 
-app = FastAPI(title="TG Scraper Pro v4")
+app = FastAPI(title="TG Scraper Pro v5")
 
 PENDING_LOGINS: dict[str, dict] = {}
 ACTIVE_TOKENS: dict[str, float] = {}
@@ -73,16 +73,12 @@ AUTO_SEND_STATE = {
 }
 AUTO_SEND_TASK: asyncio.Task | None = None
 
-AI_REPLY_STATE = {
-    "running": False,
-    "stop_requested": False,
-    "account_id": "",
-    "ends_at": 0,
-    "replies_sent": 0,
-    "group_msgs_sent": 0,
-    "logs": [],
-}
-AI_REPLY_TASK: asyncio.Task | None = None
+# Per-account AI states: account_id -> {"running": bool, "stop_requested": bool, "ends_at": int, "dm_enabled": bool, "group_enabled": bool, "replies_sent": int, "group_msgs_sent": int, "last_error": str, "logs": []}
+AI_ACCOUNT_STATES: dict[str, dict] = {}
+AI_ACCOUNT_TASKS: dict[str, asyncio.Task] = {}
+
+# Global AI conversation memory (short-term): (account_id, chat_id) -> list[{"role": "user"|"model", "text": str}]
+CHAT_MEMORY: dict[str, list[dict]] = {}
 
 
 # --- STORAGE LAYER (PostgreSQL if DATABASE_URL is set, else local JSON) ---
@@ -181,32 +177,89 @@ def get_auth_config() -> dict:
 def get_api_config() -> dict:
     cfg = kv_get("api_config", None)
     if cfg is None:
-        cfg = {"api_id": ENV_API_ID, "api_hash": ENV_API_HASH}
+        cfg = {
+            "api_id": ENV_API_ID,
+            "api_hash": ENV_API_HASH,
+            "gemini_api_key": "",
+            "gemini_model": "gemini-helium",
+        }
         if ENV_API_ID and ENV_API_HASH:
             kv_set("api_config", cfg)
     return cfg
 
 
-def get_ai_config() -> dict:
-    return kv_get("ai_config", {
-        "gemini_api_key": "",
-        "model": "gemini-2.5-flash",
-        "default_style": "friendly",
-        "mode": "ai",  # "ai" | "fixed"
-        "fixed_messages": [
-            "Hey! Join my global chatting group here: https://t.me/global_chattinghub",
-            "We practice English, Russian & Chinese daily — come say hi: https://t.me/global_chattinghub",
-        ],
-        "fixed_delay_sec": 8,
-        "reply_in_groups": False,
-        "force_group_talk": False,
-        "force_group_ids": [],
-        "force_group_interval_sec": 120,
-        "reply_random_group_msg": False,
-        "duration_minutes": 30,
-        "custom_system_prompt": "",
-        "user_style_overrides": {},  # {"username_or_id": "romantic" | "funny" | "sarcastic" | "friendly" | "roast"}
-    })
+def get_personas() -> list[dict]:
+    personas = kv_get("ai_personas", None)
+    if personas is None:
+        personas = [
+            {
+                "id": "p_default",
+                "name": "Sam",
+                "age": "24",
+                "country": "India",
+                "bio": "Chill, smart, funny, friendly person who loves chatting with people worldwide",
+                "style": "friendly",
+                "system_prompt": "You are a real human chatting casually on Telegram. Be warm, witty, natural, and keep replies short like a real person texting.",
+            }
+        ]
+        kv_set("ai_personas", personas)
+    return personas
+
+
+def get_account_ai_config(account_id: str) -> dict:
+    all_cfgs = kv_get("account_ai_configs", {})
+    if account_id in all_cfgs:
+        return all_cfgs[account_id]
+    return {
+        "dm_ai": {
+            "enabled": True,
+            "mode": "ai",  # "ai" | "fixed"
+            "persona_id": "p_default",
+            "default_style": "friendly",
+            "fixed_messages": [
+                "hey if you wanna practice languages daily check out the group link in my bio",
+            ],
+            "fixed_delay_sec": 6,
+            "custom_prompt": "",
+            "user_style_overrides": {},
+        },
+        "group_ai": {
+            "enabled": True,
+            "mode": "ai",  # "ai" | "fixed"
+            "persona_id": "p_default",
+            "default_style": "friendly",
+            "never_send_links": True,
+            "gradual_bio_promo": False,
+            "promo_after_msgs": 4,
+            "reply_random_group_msg": False,
+            "random_reply_chance": 0.2,
+            "force_group_talk": False,
+            "force_group_ids": [],
+            "force_group_interval_sec": 180,
+            "custom_prompt": "",
+            "user_style_overrides": {},
+        },
+        "duration_minutes": 60,
+        "typing_simulation": True,
+        "min_delay_sec": 2,
+        "max_delay_sec": 6,
+        "strip_ai_punctuation": True,
+        "cooldown_per_user_sec": 5,
+    }
+
+
+def save_account_ai_config(account_id: str, cfg: dict) -> None:
+    all_cfgs = kv_get("account_ai_configs", {})
+    all_cfgs[account_id] = cfg
+    kv_set("account_ai_configs", all_cfgs)
+
+
+def append_ai_reply_log(entry: dict) -> None:
+    logs = kv_get("ai_reply_logs", [])
+    logs.insert(0, entry)
+    if len(logs) > 300:
+        logs = logs[:300]
+    kv_set("ai_reply_logs", logs)
 
 
 def is_token_valid(token: str) -> bool:
@@ -263,7 +316,6 @@ def make_client(acc: dict) -> TelegramClient:
 
 
 def resolve_spintax(text: str) -> str:
-    """Resolve {Hi|Hello|Hey} spintax variations."""
     pattern = re.compile(r"\{([^{}]+)\}")
     while True:
         match = pattern.search(text)
@@ -281,6 +333,23 @@ def apply_vars(text: str, user_info: dict | None = None) -> str:
         t = t.replace("{username}", f"@{user_info['username']}" if user_info.get("username") else (user_info.get("name") or "friend"))
         t = t.replace("{id}", str(user_info.get("id", "")))
     return t
+
+
+def humanize_text(text: str, strip_punct: bool = True, never_links: bool = False) -> str:
+    out = text.strip()
+    if never_links:
+        out = re.sub(r"https?://\S+", "", out)
+        out = re.sub(r"\bt\.me/\S+", "", out)
+    # Remove quotes wrapping the entire reply
+    if len(out) > 2 and out[0] in ('"', "'") and out[-1] in ('"', "'"):
+        out = out[1:-1].strip()
+    if strip_punct:
+        # Remove ., -, _, —, –, ;, :, *, `, ~, etc. that make replies feel robotic
+        out = re.sub(r"[.\-_—–;:*`~\"#]", " ", out)
+        out = re.sub(r"\s+", " ", out).strip()
+        if out and out[0].isupper() and random.random() < 0.7:
+            out = out[0].lower() + out[1:]
+    return out.strip() or "haha yeah makes sense"
 
 
 def format_time_ago(dt: datetime) -> str:
@@ -395,48 +464,125 @@ async def fetch_group_members_set(
         return {}, f"{gid}: {e}"
 
 
-# --- AI GENERATION HELPER (GEMINI API) ---
+# --- GEMINI API TESTER & REPLY GENERATOR ---
 
 STYLE_PROMPTS = {
-    "friendly": "Reply in a warm, friendly, casual, concise human tone (1-2 short sentences).",
-    "funny": "Reply with witty, lighthearted humor in 1-2 short sentences.",
-    "romantic": "Reply in a sweet, playful, lightly romantic tone (1-2 short sentences, respectful).",
-    "sarcastic": "Reply in a clever, playful sarcastic tone (1-2 short sentences, not hateful).",
-    "roast": "Reply with a cheeky, lighthearted playful roast (1-2 short sentences, no slurs or hate).",
-    "group_promo": "Reply naturally and casually invite them to join the global chatting group https://t.me/global_chattinghub.",
+    "friendly": "Warm, chill, friendly, casual human tone.",
+    "funny": "Witty, playful, genuinely funny humor.",
+    "romantic": "Sweet, warm, lightly flirty and romantic while staying respectful.",
+    "sarcastic": "Clever, dry, playful sarcastic banter without being mean or hateful.",
+    "roast": "Cheeky lighthearted playful roast with no slurs or hate.",
+    "smart": "Sharp, intelligent, witty, kind-hearted conversationalist.",
+    "group_promo": "Naturally mention you hang out in a chill international chat group linked in your bio.",
 }
 
 
-async def generate_ai_reply(user_text: str, sender_name: str, style: str, ai_cfg: dict) -> str:
-    api_key = (ai_cfg.get("gemini_api_key") or "").strip()
+async def test_gemini_key(api_key: str, model: str = "gemini-helium") -> tuple[bool, str]:
+    api_key = (api_key or "").strip()
     if not api_key:
-        # Fallback if no API key provided
-        fixed = ai_cfg.get("fixed_messages") or ["Hey! Thanks for texting."]
-        return resolve_spintax(random.choice(fixed))
-
-    model = ai_cfg.get("model") or "gemini-2.5-flash"
-    style_desc = STYLE_PROMPTS.get(style, STYLE_PROMPTS["friendly"])
-    custom = (ai_cfg.get("custom_system_prompt") or "").strip()
-    sys_prompt = f"You are chatting on Telegram. {style_desc} {custom}".strip()
+        return False, "Gemini API key is empty."
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     payload = {
-        "system_instruction": {"parts": [{"text": sys_prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": f"{sender_name}: {user_text}"}]}],
-        "generationConfig": {"temperature": 0.85, "maxOutputTokens": 120},
+        "contents": [{"role": "user", "parts": [{"text": "say ok"}]}],
+        "generationConfig": {"maxOutputTokens": 10},
     }
     try:
-        async with httpx.AsyncClient(timeout=20) as client:
+        async with httpx.AsyncClient(timeout=15) as client:
             res = await client.post(url, json=payload)
             if res.status_code == 200:
-                data = res.json()
-                cands = data.get("candidates", [])
-                if cands:
-                    parts = cands[0].get("content", {}).get("parts", [])
-                    if parts and parts[0].get("text"):
-                        return parts[0]["text"].strip()
+                return True, f"Connected successfully using {model}"
+            err_msg = res.text
+            try:
+                j = res.json()
+                err_msg = j.get("error", {}).get("message", res.text)
+            except Exception:
+                pass
+            return False, f"Gemini API error ({res.status_code}): {err_msg}"
     except Exception as e:
-        print(f"AI error: {e}")
-    return f"Hey {sender_name}! Good to hear from you."
+        return False, f"Connection error: {e}"
+
+
+async def generate_ai_reply(
+    user_text: str,
+    sender_name: str,
+    style: str,
+    persona: dict,
+    custom_prompt: str,
+    history: list[dict],
+    never_links: bool,
+    bio_promo_hint: bool,
+    strip_punct: bool,
+) -> tuple[str | None, str | None]:
+    api_cfg = get_api_config()
+    api_key = (api_cfg.get("gemini_api_key") or "").strip()
+    if not api_key:
+        return None, "Gemini API key not configured"
+
+    preferred_model = (api_cfg.get("gemini_model") or "gemini-helium").strip()
+    models_to_try = [preferred_model]
+    for fallback in ("gemini-helium", "gemini-3.5-flash-lite", "gemini-3.8-flash"):
+        if fallback not in models_to_try:
+            models_to_try.append(fallback)
+
+    p_name = persona.get("name") or "Alex"
+    p_age = persona.get("age") or ""
+    p_country = persona.get("country") or ""
+    p_bio = persona.get("bio") or ""
+    p_sys = persona.get("system_prompt") or ""
+    style_desc = STYLE_PROMPTS.get(style, STYLE_PROMPTS["friendly"])
+
+    rules = [
+        f"Your name is {p_name}.",
+        f"Age: {p_age}." if p_age else "",
+        f"Country: {p_country}." if p_country else "",
+        f"Background: {p_bio}." if p_bio else "",
+        f"Personality: {p_sys}",
+        f"Tone right now: {style_desc}",
+        custom_prompt.strip(),
+        "Reply like a real young person texting on Telegram in 1 short casual sentence (under 18 words).",
+        "Always react directly to what the person actually just said.",
+        "NEVER give generic replies like 'good to hear from you' or repeat yourself.",
+        "NEVER use periods, hyphens, dashes, underscores, quotation marks, semicolons, or bullet points.",
+        "NEVER sound like an AI assistant or customer support.",
+        "NEVER share or invent any links or URLs." if never_links else "",
+        "Gradually and naturally mention that you also chat in a cool group linked in your bio and invite them to check it out." if bio_promo_hint else "",
+    ]
+    sys_prompt = " ".join(r for r in rules if r)
+
+    contents = []
+    for h in history[-6:]:
+        contents.append({"role": h["role"], "parts": [{"text": h["text"]}]})
+    contents.append({"role": "user", "parts": [{"text": f"{sender_name}: {user_text}"}]})
+
+    payload = {
+        "system_instruction": {"parts": [{"text": sys_prompt}]},
+        "contents": contents,
+        "generationConfig": {"temperature": 1.0, "topP": 0.95, "maxOutputTokens": 90},
+    }
+
+    last_err = ""
+    for model in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                res = await client.post(url, json=payload)
+                if res.status_code == 200:
+                    data = res.json()
+                    cands = data.get("candidates", [])
+                    if cands:
+                        parts = cands[0].get("content", {}).get("parts", [])
+                        if parts and parts[0].get("text"):
+                            raw = parts[0]["text"].strip()
+                            clean = humanize_text(raw, strip_punct=strip_punct, never_links=never_links)
+                            return clean, None
+                else:
+                    try:
+                        last_err = f"{model} ({res.status_code}): {res.json().get('error', {}).get('message', res.text)}"
+                    except Exception:
+                        last_err = f"{model} ({res.status_code}): {res.text[:150]}"
+        except Exception as e:
+            last_err = f"{model}: {e}"
+    return None, last_err or "Gemini API failed to return text"
 
 
 # --- PYDANTIC MODELS ---
@@ -454,6 +600,18 @@ class AuthUpdateRequest(BaseModel):
 class ApiConfigRequest(BaseModel):
     api_id: int
     api_hash: str
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-helium"
+
+
+class PersonaModel(BaseModel):
+    id: str = ""
+    name: str
+    age: str = ""
+    country: str = ""
+    bio: str = ""
+    style: str = "friendly"
+    system_prompt: str = ""
 
 
 class StringAccountRequest(BaseModel):
@@ -473,13 +631,13 @@ class SignInRequest(BaseModel):
 
 class DirectSendRequest(BaseModel):
     account_id: str
-    target: str  # @username or numeric user ID
+    target: str
     message: str
 
 
 class AutoSendStartRequest(BaseModel):
     account_id: str
-    targets: list[dict] = Field(..., min_length=1)  # [{id, username, name}]
+    targets: list[dict] = Field(..., min_length=1)
     messages: list[str] = Field(..., min_length=1)
     rotate: bool = True
     delay_min: int = Field(default=60, ge=3, le=3600)
@@ -489,21 +647,15 @@ class AutoSendStartRequest(BaseModel):
     stop_after_fails: int = Field(default=4, ge=1, le=20)
 
 
-class AiConfigUpdateRequest(BaseModel):
-    gemini_api_key: str = ""
-    model: str = "gemini-2.5-flash"
-    default_style: str = "friendly"
-    mode: Literal["ai", "fixed"] = "ai"
-    fixed_messages: list[str] = Field(default_factory=list)
-    fixed_delay_sec: int = Field(default=8, ge=1, le=600)
-    reply_in_groups: bool = False
-    force_group_talk: bool = False
-    force_group_ids: list[int] = Field(default_factory=list)
-    force_group_interval_sec: int = Field(default=120, ge=15, le=7200)
-    reply_random_group_msg: bool = False
-    duration_minutes: int = Field(default=30, ge=1, le=1440)
-    custom_system_prompt: str = ""
-    user_style_overrides: dict[str, str] = Field(default_factory=dict)
+class AccountAiConfigUpdate(BaseModel):
+    dm_ai: dict
+    group_ai: dict
+    duration_minutes: int = 60
+    typing_simulation: bool = True
+    min_delay_sec: int = 2
+    max_delay_sec: int = 6
+    strip_ai_punctuation: bool = True
+    cooldown_per_user_sec: int = 5
 
 
 class AiStartRequest(BaseModel):
@@ -660,8 +812,7 @@ async def run_auto_send_worker(req: AutoSendStartRequest):
                     break
 
                 if AUTO_SEND_STATE["sent"] < req.daily_limit and idx < len(req.targets) - 1:
-                    d_min = min(req.delay_min, req.delay_max)
-                    d_max = max(req.delay_min, req.delay_max)
+                    d_min, d_max = min(req.delay_min, req.delay_max), max(req.delay_min, req.delay_max)
                     wait_s = random.randint(d_min, d_max)
                     _append_log(AUTO_SEND_STATE, f"Waiting {wait_s}s before next...")
                     for _ in range(wait_s):
@@ -675,47 +826,56 @@ async def run_auto_send_worker(req: AutoSendStartRequest):
         AUTO_SEND_STATE["current_target"] = ""
 
 
-# --- BACKGROUND AI AUTO-RESPONDER WORKER ---
+# --- BACKGROUND DUAL AI AUTO-RESPONDER (PER ACCOUNT: DM AI + GROUP AI) ---
 
 async def run_ai_reply_worker(account_id: str, duration_minutes: int):
     acc = get_account_or_404(account_id)
-    ai_cfg = get_ai_config()
     end_ts = time.time() + duration_minutes * 60
-    fixed_idx = 0
-
-    AI_REPLY_STATE.update({
+    acc_name = acc.get("real_name") or acc["id"]
+    state = {
         "running": True,
         "stop_requested": False,
         "account_id": account_id,
+        "account_name": acc_name,
         "ends_at": int(end_ts),
         "replies_sent": 0,
         "group_msgs_sent": 0,
-        "logs": [],
-    })
-    _append_log(AI_REPLY_STATE, f"AI Auto-Reply started for {duration_minutes}m ({acc.get('real_name', acc['id'])})")
+        "last_error": "",
+    }
+    AI_ACCOUNT_STATES[account_id] = state
+    last_user_reply_ts: dict[int, float] = {}
+    conv_counts: dict[str, int] = {}
+    fixed_idx = 0
 
     try:
         async with make_client(acc) as client:
             me = await client.get_me()
-            overrides = {str(k).lower().lstrip("@"): v for k, v in (ai_cfg.get("user_style_overrides") or {}).items()}
 
             @client.on(events.NewMessage(incoming=True))
             async def handler(event):
                 nonlocal fixed_idx
-                if AI_REPLY_STATE["stop_requested"] or time.time() > end_ts:
+                if state["stop_requested"] or time.time() > end_ts:
                     return
+                cfg = get_account_ai_config(account_id)
+                is_group = bool(event.is_group or event.is_channel)
+                sub = cfg["group_ai"] if is_group else cfg["dm_ai"]
+                if not sub.get("enabled"):
+                    return
+
                 sender = await event.get_sender()
                 if not isinstance(sender, User) or sender.bot or sender.id == me.id:
                     return
 
-                is_group = event.is_group or event.is_channel
+                # Per-user cooldown
+                cooldown = int(cfg.get("cooldown_per_user_sec", 4))
+                if time.time() - last_user_reply_ts.get(sender.id, 0) < cooldown:
+                    return
+
                 if is_group:
-                    if not ai_cfg.get("reply_in_groups"):
+                    mentioned = bool(event.mentioned or event.is_reply)
+                    if not mentioned and not sub.get("reply_random_group_msg"):
                         return
-                    mentioned = event.mentioned or event.is_reply
-                    if not mentioned and not ai_cfg.get("reply_random_group_msg"):
-                        return
-                    if not mentioned and ai_cfg.get("reply_random_group_msg") and random.random() > 0.25:
+                    if not mentioned and random.random() > float(sub.get("random_reply_chance", 0.2)):
                         return
 
                 text = (event.raw_text or "").strip()
@@ -723,49 +883,168 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                     return
 
                 sname = f"{sender.first_name or ''}".strip() or "friend"
-                uname_key = (sender.username or "").lower()
-                uid_key = str(sender.id)
-                style = overrides.get(uname_key) or overrides.get(uid_key) or ai_cfg.get("default_style", "friendly")
+                uname = sender.username or ""
+                chat_obj = await event.get_chat()
+                chat_title = getattr(chat_obj, "title", None) or ("Private DM" if not is_group else str(event.chat_id))
 
-                if ai_cfg.get("mode") == "fixed":
-                    fmsgs = ai_cfg.get("fixed_messages") or ["Hey! Join https://t.me/global_chattinghub"]
-                    reply = resolve_spintax(fmsgs[fixed_idx % len(fmsgs)])
+                personas = {p["id"]: p for p in get_personas()}
+                persona = personas.get(sub.get("persona_id")) or next(iter(personas.values()), {"name": acc_name})
+
+                overrides = {str(k).lower().lstrip("@"): v for k, v in (sub.get("user_style_overrides") or {}).items()}
+                style = overrides.get(uname.lower()) or overrides.get(str(sender.id)) or sub.get("default_style", "friendly")
+
+                mem_key = f"{account_id}:{event.chat_id}:{sender.id}"
+                history = CHAT_MEMORY.setdefault(mem_key, [])
+                conv_counts[mem_key] = conv_counts.get(mem_key, 0) + 1
+
+                never_links = bool(sub.get("never_send_links", True)) if is_group else False
+                bio_promo_hint = bool(
+                    is_group
+                    and sub.get("gradual_bio_promo")
+                    and conv_counts[mem_key] >= int(sub.get("promo_after_msgs", 4))
+                )
+
+                reply_text = None
+                err = None
+                if sub.get("mode") == "fixed":
+                    fmsgs = sub.get("fixed_messages") or ["hey check out the group link in my bio"]
+                    reply_text = humanize_text(
+                        resolve_spintax(fmsgs[fixed_idx % len(fmsgs)]),
+                        strip_punct=bool(cfg.get("strip_ai_punctuation", True)),
+                        never_links=never_links,
+                    )
                     fixed_idx += 1
-                    await asyncio.sleep(min(int(ai_cfg.get("fixed_delay_sec", 5)), 30))
+                    await asyncio.sleep(min(int(sub.get("fixed_delay_sec", 5)), 25))
                 else:
-                    reply = await generate_ai_reply(text, sname, style, ai_cfg)
+                    reply_text, err = await generate_ai_reply(
+                        user_text=text,
+                        sender_name=sname,
+                        style=style,
+                        persona=persona,
+                        custom_prompt=sub.get("custom_prompt", ""),
+                        history=history,
+                        never_links=never_links,
+                        bio_promo_hint=bio_promo_hint,
+                        strip_punct=bool(cfg.get("strip_ai_punctuation", True)),
+                    )
+
+                if err or not reply_text:
+                    state["last_error"] = err or "Empty AI reply"
+                    append_ai_reply_log({
+                        "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                        "account": acc_name,
+                        "type": "GROUP" if is_group else "DM",
+                        "where": chat_title,
+                        "user": f"{sname} (@{uname})" if uname else sname,
+                        "user_id": sender.id,
+                        "persona": persona.get("name", ""),
+                        "style": style,
+                        "incoming": text[:160],
+                        "reply": "",
+                        "status": "ERROR",
+                        "error": err or "Unknown error",
+                    })
+                    return
+
+                # Typing simulation & natural delay
+                if cfg.get("typing_simulation", True):
+                    try:
+                        async with client.action(event.chat_id, "typing"):
+                            await asyncio.sleep(random.randint(int(cfg.get("min_delay_sec", 2)), max(int(cfg.get("min_delay_sec", 2)), int(cfg.get("max_delay_sec", 6)))))
+                    except Exception:
+                        pass
 
                 try:
-                    await event.reply(reply)
-                    AI_REPLY_STATE["replies_sent"] += 1
-                    _append_log(AI_REPLY_STATE, f"Replied ({style}) to {sname}: {reply[:50]}")
+                    await event.reply(reply_text)
+                    last_user_reply_ts[sender.id] = time.time()
+                    state["replies_sent"] += 1
+                    history.append({"role": "user", "text": f"{sname}: {text}"})
+                    history.append({"role": "model", "text": reply_text})
+                    if len(history) > 12:
+                        CHAT_MEMORY[mem_key] = history[-12:]
+                    append_ai_reply_log({
+                        "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                        "account": acc_name,
+                        "type": "GROUP" if is_group else "DM",
+                        "where": chat_title,
+                        "user": f"{sname} (@{uname})" if uname else sname,
+                        "user_id": sender.id,
+                        "persona": persona.get("name", ""),
+                        "style": style,
+                        "incoming": text[:160],
+                        "reply": reply_text,
+                        "status": "SENT",
+                        "error": "",
+                    })
                 except Exception as e:
-                    _append_log(AI_REPLY_STATE, f"Reply failed ({sname}): {e}")
+                    state["last_error"] = str(e)
+                    append_ai_reply_log({
+                        "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                        "account": acc_name,
+                        "type": "GROUP" if is_group else "DM",
+                        "where": chat_title,
+                        "user": f"{sname} (@{uname})" if uname else sname,
+                        "user_id": sender.id,
+                        "persona": persona.get("name", ""),
+                        "style": style,
+                        "incoming": text[:160],
+                        "reply": reply_text,
+                        "status": "SEND_FAIL",
+                        "error": str(e),
+                    })
 
             last_force_ts = 0.0
-            while time.time() < end_ts and not AI_REPLY_STATE["stop_requested"]:
-                if ai_cfg.get("force_group_talk") and ai_cfg.get("force_group_ids"):
-                    interval = max(15, int(ai_cfg.get("force_group_interval_sec", 120)))
+            while time.time() < end_ts and not state["stop_requested"]:
+                cfg = get_account_ai_config(account_id)
+                gsub = cfg["group_ai"]
+                if gsub.get("enabled") and gsub.get("force_group_talk") and gsub.get("force_group_ids"):
+                    interval = max(20, int(gsub.get("force_group_interval_sec", 180)))
                     if time.time() - last_force_ts >= interval:
-                        gid = random.choice(ai_cfg["force_group_ids"])
-                        try:
-                            prompt = "Start a casual, engaging one-sentence conversation starter for a friendly international chat group."
-                            msg = await generate_ai_reply(prompt, "Group", ai_cfg.get("default_style", "friendly"), ai_cfg)
-                            await client.send_message(PeerChannel(int(gid)), msg)
-                            AI_REPLY_STATE["group_msgs_sent"] += 1
-                            _append_log(AI_REPLY_STATE, f"Group talk -> {gid}: {msg[:50]}")
-                        except Exception as e:
-                            _append_log(AI_REPLY_STATE, f"Group talk error ({gid}): {e}")
+                        gid = random.choice(gsub["force_group_ids"])
+                        personas = {p["id"]: p for p in get_personas()}
+                        persona = personas.get(gsub.get("persona_id")) or next(iter(personas.values()), {"name": acc_name})
+                        msg, err = await generate_ai_reply(
+                            user_text="start a fun casual topic in this group chat",
+                            sender_name="Group",
+                            style=gsub.get("default_style", "friendly"),
+                            persona=persona,
+                            custom_prompt=gsub.get("custom_prompt", ""),
+                            history=[],
+                            never_links=bool(gsub.get("never_send_links", True)),
+                            bio_promo_hint=bool(gsub.get("gradual_bio_promo", False)),
+                            strip_punct=bool(cfg.get("strip_ai_punctuation", True)),
+                        )
+                        if msg and not err:
+                            try:
+                                await client.send_message(PeerChannel(int(gid)), msg)
+                                state["group_msgs_sent"] += 1
+                                append_ai_reply_log({
+                                    "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                                    "account": acc_name,
+                                    "type": "GROUP_AUTO",
+                                    "where": str(gid),
+                                    "user": "(conversation starter)",
+                                    "user_id": 0,
+                                    "persona": persona.get("name", ""),
+                                    "style": gsub.get("default_style", "friendly"),
+                                    "incoming": "",
+                                    "reply": msg,
+                                    "status": "SENT",
+                                    "error": "",
+                                })
+                            except Exception as e:
+                                state["last_error"] = str(e)
+                        else:
+                            state["last_error"] = err or "Group talk AI failed"
                         last_force_ts = time.time()
                 await asyncio.sleep(2)
     except Exception as e:
-        _append_log(AI_REPLY_STATE, f"AI worker error: {e}")
+        state["last_error"] = str(e)
     finally:
-        AI_REPLY_STATE["running"] = False
-        _append_log(AI_REPLY_STATE, "AI Auto-Reply stopped.")
+        state["running"] = False
 
 
-# --- STANDALONE HTML EXPORT (WITH AUTOCLICKER + UNFADE + FILTERS) ---
+# --- STANDALONE HTML EXPORT ---
 
 def render_standalone_html(title: str, users: list[dict], shortlist_ids: list[int], clicked_ids: list[int] | None = None) -> str:
     payload_json = json.dumps(users, ensure_ascii=False).replace("</", "<\\/")
@@ -818,16 +1097,14 @@ def render_standalone_html(title: str, users: list[dict], shortlist_ids: list[in
   <div class="bar"><div id="prog_fill" class="bar-fill"></div></div>
   <div id="prog_txt" style="font-size:11px;color:#aaa;margin-top:4px;"></div>
 </div>
-
 <div id="auto_wrap" class="panel hidden sticky">
   <div class="row">
-    <label>Delay (sec): <input type="number" id="ac_delay" value="5" min="2" max="120" style="width:55px;"></label>
-    <button id="ac_start_btn" class="green" onclick="startAutoclicker()">Start Auto-Open</button>
+    <label>Delay (s): <input type="number" id="ac_delay" value="5" min="2" max="120" style="width:55px;"></label>
+    <button class="green" onclick="startAutoclicker()">Start Auto-Open</button>
     <button class="red" onclick="stopAutoclicker()">Stop</button>
   </div>
   <div id="ac_status" style="font-size:12px;color:#ffd54f;">Copies message & opens next unclicked member DM automatically.</div>
 </div>
-
 <div id="msgs_wrap" class="panel hidden sticky">
   <div id="msgs"></div>
   <div class="row">
@@ -835,7 +1112,6 @@ def render_standalone_html(title: str, users: list[dict], shortlist_ids: list[in
     <label><input type="checkbox" id="auto" checked> Auto-Rotate</label>
   </div>
 </div>
-
 <div class="panel sticky">
   <div class="row">
     <input id="search" placeholder="Search name/@user/id" oninput="render()" style="flex:1;min-width:130px;">
@@ -866,9 +1142,8 @@ def render_standalone_html(title: str, users: list[dict], shortlist_ids: list[in
 const USERS = {payload_json};
 let shortlist = new Set(JSON.parse(localStorage.getItem('dl_short') || 'null') || {short_json});
 let clicked = new Set(JSON.parse(localStorage.getItem('dl_clk') || 'null') || {clk_json});
-let messages = JSON.parse(localStorage.getItem('dl_msgs') || 'null') || ["heyy dear","hello buddy","hii brother","Hey! Saw you in the group, how are you?"];
-let tab = 'all';
-let acTimer = null;
+let messages = JSON.parse(localStorage.getItem('dl_msgs') || 'null') || ["heyy","hello","hii","hey saw you in the group"];
+let tab = 'all', acTimer = null;
 function toggleEl(id){{document.getElementById(id).classList.toggle('hidden');}}
 function esc(s){{return String(s||'').replace(/[&<>"']/g,m=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[m]));}}
 function renderMsgs(){{const el=document.getElementById('msgs');el.innerHTML=messages.map((m,i)=>`<div class="row"><input style="flex:1" value="${{esc(m)}}" onchange="messages[${{i}}]=this.value;localStorage.setItem('dl_msgs',JSON.stringify(messages));"><button onclick="messages.splice(${{i}},1);localStorage.setItem('dl_msgs',JSON.stringify(messages));renderMsgs();">×</button></div>`).join('');}}
@@ -888,7 +1163,7 @@ function getFiltered(){{
     if((u.msg_count||1)<minM)return false;
     if(onlyUn&&clicked.has(u.id))return false;
     if(onlyPr&&!u.is_premium)return false;
-    if(q){{const s=`${{u.name||''}} @${{u.username||''}} ${{u.id}}`.toLowerCase();if(!s.includes(q))return false;}}
+    if(q&&!`${{u.name||''}} @${{u.username||''}} ${{u.id}}`.toLowerCase().includes(q))return false;
     return true;
   }});
   const sb=document.getElementById('sort_by').value;
@@ -900,61 +1175,42 @@ function getFiltered(){{
 }}
 function openMember(u, idx){{
   const link=u.username?`tg://resolve?domain=${{u.username}}`:`tg://openmessage?user_id=${{u.id}}`;
-  clicked.add(u.id);
-  localStorage.setItem('dl_clk',JSON.stringify(Array.from(clicked)));
-  const txt=document.getElementById('auto').checked&&messages.length?messages[idx%messages.length]:(messages[0]||'');
-  copyText(txt);
-  render();
-  window.location.href=link;
+  clicked.add(u.id);localStorage.setItem('dl_clk',JSON.stringify(Array.from(clicked)));
+  copyText(document.getElementById('auto').checked&&messages.length?messages[idx%messages.length]:(messages[0]||''));
+  render();window.location.href=link;
 }}
 function startAutoclicker(){{
   stopAutoclicker();
   const delaySec=Math.max(2, Number(document.getElementById('ac_delay').value)||5);
-  document.getElementById('ac_status').innerText=`Running every ${{delaySec}}s...`;
   const step=()=>{{
     const items=getFiltered();
     const nextIdx=items.findIndex(u=>!clicked.has(u.id));
-    if(nextIdx===-1){{stopAutoclicker();document.getElementById('ac_status').innerText='All visible members opened!';return;}}
-    const u=items[nextIdx];
-    document.getElementById('ac_status').innerText=`Opening #${{nextIdx+1}}: ${{u.username?'@'+u.username:u.name}}`;
-    openMember(u, nextIdx);
+    if(nextIdx===-1){{stopAutoclicker();document.getElementById('ac_status').innerText='All opened!';return;}}
+    document.getElementById('ac_status').innerText=`Opening #${{nextIdx+1}}`;
+    openMember(items[nextIdx], nextIdx);
   }};
-  step();
-  acTimer=setInterval(step, delaySec*1000);
+  step();acTimer=setInterval(step, delaySec*1000);
 }}
-function stopAutoclicker(){{
-  if(acTimer){{clearInterval(acTimer);acTimer=null;document.getElementById('ac_status').innerText='Autoclicker stopped.';}}
-}}
+function stopAutoclicker(){{if(acTimer){{clearInterval(acTimer);acTimer=null;document.getElementById('ac_status').innerText='Stopped.';}}}}
 function render(){{
-  const items=getFiltered();
-  const box=document.getElementById('list');box.innerHTML='';
+  const items=getFiltered();const box=document.getElementById('list');box.innerHTML='';
   const pct=USERS.length?Math.round((clicked.size/USERS.length)*100):0;
   document.getElementById('prog_fill').style.width=pct+'%';
-  document.getElementById('prog_txt').innerText=`${{clicked.size}} / ${{USERS.length}} clicked (${{pct}}%) • Showing ${{items.length}}`;
+  document.getElementById('prog_txt').innerText=`${{clicked.size}} / ${{USERS.length}} (${{pct}}%) • Showing ${{items.length}}`;
   items.forEach((u,i)=>{{
     const label=u.username?`@${{u.username}}`:u.name;
-    const isClk=clicked.has(u.id);
     const a=document.createElement('a');
-    a.className='btn'+(u.is_premium?' premium-card':'')+(isClk?' clicked':'');
+    a.className='btn'+(u.is_premium?' premium-card':'')+(clicked.has(u.id)?' clicked':'');
     a.href='javascript:void(0)';
     a.innerHTML=`<span>${{i+1}}.</span><span class="btn-text">${{esc(label)}}${{u.is_premium?' 👑':''}}<span class="badge">${{u.msg_count||1}} msg</span></span><span class="meta">${{esc(u.last_seen||u.time_ago||'')}}</span>`;
-    a.onclick=()=>{{
-      if(clicked.has(u.id)){{
-        clicked.delete(u.id);
-        localStorage.setItem('dl_clk',JSON.stringify(Array.from(clicked)));
-        render();
-        return;
-      }}
-      openMember(u, i);
-    }};
-    const star=document.createElement('button');
-    star.textContent=shortlist.has(u.id)?'★':'☆';star.className='star'+(shortlist.has(u.id)?' active':'');
+    a.onclick=()=>{{if(clicked.has(u.id)){{clicked.delete(u.id);localStorage.setItem('dl_clk',JSON.stringify(Array.from(clicked)));render();return;}}openMember(u, i);}};
+    const star=document.createElement('button');star.textContent=shortlist.has(u.id)?'★':'☆';star.className='star'+(shortlist.has(u.id)?' active':'');
     star.onclick=(e)=>{{e.stopPropagation();if(shortlist.has(u.id))shortlist.delete(u.id);else shortlist.add(u.id);localStorage.setItem('dl_short',JSON.stringify(Array.from(shortlist)));render();}};
     a.appendChild(star);box.appendChild(a);
   }});
 }}
-function copyAllUsernames(){{const txt=getFiltered().filter(u=>u.username).map(u=>'@'+u.username).join('\\n');navigator.clipboard?.writeText(txt);alert('Copied usernames!');}}
-function resetAllClicks(){{if(!confirm('Restore color for all faded members?'))return;clicked.clear();localStorage.setItem('dl_clk','[]');render();}}
+function copyAllUsernames(){{navigator.clipboard?.writeText(getFiltered().filter(u=>u.username).map(u=>'@'+u.username).join('\\n'));alert('Copied!');}}
+function resetAllClicks(){{if(!confirm('Restore all?'))return;clicked.clear();localStorage.setItem('dl_clk','[]');render();}}
 function jump(){{const n=Number(document.getElementById('jump_no').value);const b=document.querySelectorAll('#list .btn')[n-1];if(b)b.scrollIntoView({{behavior:'smooth',block:'center'}});}}
 renderMsgs();render();
 </script>
@@ -962,7 +1218,7 @@ renderMsgs();render();
 </html>"""
 
 
-# --- CORE ROUTES ---
+# --- ROUTES ---
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
@@ -982,6 +1238,8 @@ async def auth_status(authorization: str = Header(default=""), x_app_token: str 
         "authenticated": (not enabled) or is_token_valid(token),
         "api_configured": bool(api_cfg.get("api_id") and api_cfg.get("api_hash")),
         "api_id": api_cfg.get("api_id") or "",
+        "gemini_configured": bool(api_cfg.get("gemini_api_key")),
+        "gemini_model": api_cfg.get("gemini_model") or "gemini-helium",
         "postgres_connected": bool(DATABASE_URL and HAS_PSYCOPG2),
     }
 
@@ -1005,12 +1263,9 @@ async def auth_update(req: AuthUpdateRequest):
     cfg = get_auth_config()
     if cfg.get("enabled") and not verify_password(req.current_password, cfg.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Current password is incorrect")
-    if req.enabled:
-        if len(req.new_password) < 4:
-            raise HTTPException(status_code=400, detail="New password must be at least 4 characters")
-        cfg = {"enabled": True, "password_hash": hash_password(req.new_password)}
-    else:
-        cfg = {"enabled": False, "password_hash": ""}
+    cfg = {"enabled": True, "password_hash": hash_password(req.new_password)} if req.enabled else {"enabled": False, "password_hash": ""}
+    if req.enabled and len(req.new_password) < 4:
+        raise HTTPException(status_code=400, detail="New password must be at least 4 characters")
     kv_set("auth_config", cfg)
     ACTIVE_TOKENS.clear()
     new_token = secrets.token_hex(24)
@@ -1021,19 +1276,76 @@ async def auth_update(req: AuthUpdateRequest):
 @app.post("/api/config/api", dependencies=[Depends(require_auth)])
 async def save_api_settings(req: ApiConfigRequest):
     if req.api_id <= 0 or not req.api_hash.strip():
-        raise HTTPException(status_code=400, detail="Valid API ID and API Hash are required")
-    cfg = {"api_id": int(req.api_id), "api_hash": req.api_hash.strip()}
-    kv_set("api_config", cfg)
-    return {"saved": True, "api_id": cfg["api_id"]}
+        raise HTTPException(status_code=400, detail="Valid Telegram API ID and API Hash are required")
+    existing = get_api_config()
+    gem_key = req.gemini_api_key.strip() or existing.get("gemini_api_key", "")
+    model = req.gemini_model.strip() or existing.get("gemini_model") or "gemini-helium"
 
+    gemini_ok = False
+    gemini_msg = "Gemini key not set (optional until you turn on AI)"
+    if gem_key:
+        gemini_ok, gemini_msg = await test_gemini_key(gem_key, model)
+        if not gemini_ok:
+            raise HTTPException(status_code=400, detail=gemini_msg)
+
+    cfg = {
+        "api_id": int(req.api_id),
+        "api_hash": req.api_hash.strip(),
+        "gemini_api_key": gem_key,
+        "gemini_model": model,
+    }
+    kv_set("api_config", cfg)
+    return {"saved": True, "api_id": cfg["api_id"], "gemini_ok": gemini_ok, "gemini_message": gemini_msg}
+
+
+@app.post("/api/config/test-gemini", dependencies=[Depends(require_auth)])
+async def api_test_gemini():
+    cfg = get_api_config()
+    ok, msg = await test_gemini_key(cfg.get("gemini_api_key", ""), cfg.get("gemini_model") or "gemini-helium")
+    return {"ok": ok, "message": msg}
+
+
+# --- PERSONA CRUD ---
+
+@app.get("/api/personas", dependencies=[Depends(require_auth)])
+async def list_personas():
+    return {"personas": get_personas()}
+
+
+@app.post("/api/personas", dependencies=[Depends(require_auth)])
+async def upsert_persona(req: PersonaModel):
+    personas = get_personas()
+    pid = req.id.strip() or f"p_{secrets.token_hex(4)}"
+    entry = {
+        "id": pid,
+        "name": req.name.strip() or "Unnamed",
+        "age": req.age.strip(),
+        "country": req.country.strip(),
+        "bio": req.bio.strip(),
+        "style": req.style.strip() or "friendly",
+        "system_prompt": req.system_prompt.strip(),
+    }
+    personas = [p for p in personas if p["id"] != pid]
+    personas.append(entry)
+    kv_set("ai_personas", personas)
+    return {"persona": entry, "personas": personas}
+
+
+@app.delete("/api/personas/{pid}", dependencies=[Depends(require_auth)])
+async def delete_persona(pid: str):
+    personas = [p for p in get_personas() if p["id"] != pid]
+    kv_set("ai_personas", personas)
+    return {"personas": personas}
+
+
+# --- ACCOUNTS ---
 
 @app.get("/api/accounts", dependencies=[Depends(require_auth)])
 async def list_accounts():
-    accs = get_accounts()
     return {
         "accounts": [
             {"id": a["id"], "label": a.get("real_name") or a.get("label") or a.get("phone") or a["id"], "username": a.get("username", ""), "phone": a.get("phone", "")}
-            for a in accs
+            for a in get_accounts()
         ]
     }
 
@@ -1041,8 +1353,7 @@ async def list_accounts():
 @app.post("/api/accounts/add-session", dependencies=[Depends(require_auth)])
 async def add_account_session(req: StringAccountRequest):
     api_cfg = get_api_config()
-    api_id = int(api_cfg.get("api_id") or 0)
-    api_hash = api_cfg.get("api_hash") or ""
+    api_id, api_hash = int(api_cfg.get("api_id") or 0), api_cfg.get("api_hash") or ""
     if not api_id or not api_hash:
         raise HTTPException(status_code=400, detail="Set global API ID & API Hash first.")
     client = TelegramClient(StringSession(req.session.strip()), api_id, api_hash)
@@ -1063,8 +1374,7 @@ async def add_account_session(req: StringAccountRequest):
 @app.post("/api/accounts/send-code", dependencies=[Depends(require_auth)])
 async def send_code(req: SendCodeRequest):
     api_cfg = get_api_config()
-    api_id = int(api_cfg.get("api_id") or 0)
-    api_hash = api_cfg.get("api_hash") or ""
+    api_id, api_hash = int(api_cfg.get("api_id") or 0), api_cfg.get("api_hash") or ""
     if not api_id or not api_hash:
         raise HTTPException(status_code=400, detail="Configure API ID & API Hash first.")
     client = TelegramClient(StringSession(), api_id, api_hash)
@@ -1094,11 +1404,10 @@ async def sign_in_account(req: SignInRequest):
             await client.sign_in(password=req.password)
         me = await client.get_me()
         real_name = f"{me.first_name or ''} {me.last_name or ''}".strip() or pending["phone"]
-        session_str = client.session.save()
         accs = kv_get("accounts", [])
         acc_id = f"acc_{me.id}"
         accs = [a for a in accs if a["id"] != acc_id]
-        accs.append({"id": acc_id, "label": real_name, "real_name": real_name, "username": me.username or "", "phone": me.phone or pending["phone"], "api_id": pending["api_id"], "api_hash": pending["api_hash"], "session": session_str})
+        accs.append({"id": acc_id, "label": real_name, "real_name": real_name, "username": me.username or "", "phone": me.phone or pending["phone"], "api_id": pending["api_id"], "api_hash": pending["api_hash"], "session": client.session.save()})
         kv_set("accounts", accs)
         PENDING_LOGINS.pop(req.login_id, None)
         await client.disconnect()
@@ -1111,15 +1420,12 @@ async def sign_in_account(req: SignInRequest):
 
 @app.delete("/api/accounts/{account_id}", dependencies=[Depends(require_auth)])
 async def logout_account(account_id: str):
-    accs = kv_get("accounts", [])
-    filtered = [a for a in accs if a["id"] != account_id]
-    if len(filtered) == len(accs):
-        raise HTTPException(status_code=404, detail="Account not found")
-    kv_set("accounts", filtered)
+    accs = [a for a in kv_get("accounts", []) if a["id"] != account_id]
+    kv_set("accounts", accs)
     return {"deleted": account_id}
 
 
-# --- DIRECT DM SEND ---
+# --- DIRECT DM ---
 
 @app.post("/api/dm/send", dependencies=[Depends(require_auth)])
 async def send_direct_dm(req: DirectSendRequest):
@@ -1137,7 +1443,7 @@ async def send_direct_dm(req: DirectSendRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-# --- AUTO-SENDER ENDPOINTS ---
+# --- AUTO-SENDER ---
 
 @app.get("/api/autosend/status", dependencies=[Depends(require_auth)])
 async def autosend_status():
@@ -1165,38 +1471,48 @@ async def autosend_stop():
     return {"stopping": True}
 
 
-# --- AI AUTO-RESPONDER ENDPOINTS ---
+# --- DUAL AI CONFIG, STATUS, LOGS ---
 
-@app.get("/api/ai/config", dependencies=[Depends(require_auth)])
-async def get_ai_cfg():
-    return get_ai_config()
+@app.get("/api/ai/account/{account_id}/config", dependencies=[Depends(require_auth)])
+async def api_get_acc_ai_cfg(account_id: str):
+    return get_account_ai_config(account_id)
 
 
-@app.post("/api/ai/config", dependencies=[Depends(require_auth)])
-async def update_ai_cfg(req: AiConfigUpdateRequest):
-    data = req.model_dump()
-    kv_set("ai_config", data)
-    return {"saved": True, "config": data}
+@app.post("/api/ai/account/{account_id}/config", dependencies=[Depends(require_auth)])
+async def api_save_acc_ai_cfg(account_id: str, req: AccountAiConfigUpdate):
+    save_account_ai_config(account_id, req.model_dump())
+    return {"saved": True}
 
 
 @app.get("/api/ai/status", dependencies=[Depends(require_auth)])
-async def ai_status():
-    return AI_REPLY_STATE
+async def api_all_ai_status():
+    return {"states": AI_ACCOUNT_STATES}
+
+
+@app.get("/api/ai/logs", dependencies=[Depends(require_auth)])
+async def api_get_ai_logs():
+    return {"logs": kv_get("ai_reply_logs", [])}
+
+
+@app.delete("/api/ai/logs", dependencies=[Depends(require_auth)])
+async def api_clear_ai_logs():
+    kv_set("ai_reply_logs", [])
+    return {"cleared": True}
 
 
 @app.post("/api/ai/start", dependencies=[Depends(require_auth)])
-async def ai_start(req: AiStartRequest):
-    global AI_REPLY_TASK
-    if AI_REPLY_STATE["running"]:
-        raise HTTPException(status_code=400, detail="AI Auto-Reply is already running.")
-    dur = req.duration_minutes or int(get_ai_config().get("duration_minutes", 30))
-    AI_REPLY_TASK = asyncio.create_task(run_ai_reply_worker(req.account_id, dur))
+async def api_start_ai(req: AiStartRequest):
+    if req.account_id in AI_ACCOUNT_STATES and AI_ACCOUNT_STATES[req.account_id].get("running"):
+        raise HTTPException(status_code=400, detail="AI is already running for this account.")
+    dur = req.duration_minutes or int(get_account_ai_config(req.account_id).get("duration_minutes", 60))
+    AI_ACCOUNT_TASKS[req.account_id] = asyncio.create_task(run_ai_reply_worker(req.account_id, dur))
     return {"started": True, "duration_minutes": dur}
 
 
-@app.post("/api/ai/stop", dependencies=[Depends(require_auth)])
-async def ai_stop():
-    AI_REPLY_STATE["stop_requested"] = True
+@app.post("/api/ai/stop/{account_id}", dependencies=[Depends(require_auth)])
+async def api_stop_ai(account_id: str):
+    if account_id in AI_ACCOUNT_STATES:
+        AI_ACCOUNT_STATES[account_id]["stop_requested"] = True
     return {"stopping": True}
 
 
@@ -1207,8 +1523,7 @@ async def list_groups(account_id: str):
     acc = get_account_or_404(account_id)
     async with make_client(acc) as client:
         result = await client(GetDialogsRequest(offset_date=None, offset_id=0, offset_peer=InputPeerEmpty(), limit=200, hash=0))
-        groups = [{"id": c.id, "access_hash": getattr(c, "access_hash", None), "title": c.title} for c in result.chats if getattr(c, "megagroup", False)]
-        return {"groups": groups}
+        return {"groups": [{"id": c.id, "access_hash": getattr(c, "access_hash", None), "title": c.title} for c in result.chats if getattr(c, "megagroup", False)]}
 
 
 @app.post("/api/scrape", dependencies=[Depends(require_auth)])
@@ -1268,16 +1583,14 @@ async def scrape_groups(payload: ScrapeRequest):
     saves = kv_get("saved_scrapes", [])
     save_id = f"save_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     title = payload.save_name.strip() or f"{acc.get('real_name','Acc')} - {payload.days}d ({len(sorted_users)})"
-    record = {"id": save_id, "title": title, "account_id": payload.account_id, "days": payload.days, "created_at": datetime.now(timezone.utc).isoformat(), "excluded_count": len(excluded_ids), "shortlist_ids": [], "clicked_ids": [], "notes": {}, "users": sorted_users}
-    saves.insert(0, record)
+    saves.insert(0, {"id": save_id, "title": title, "account_id": payload.account_id, "days": payload.days, "created_at": datetime.now(timezone.utc).isoformat(), "excluded_count": len(excluded_ids), "shortlist_ids": [], "clicked_ids": [], "notes": {}, "users": sorted_users})
     kv_set("saved_scrapes", saves)
     return {"save_id": save_id, "title": title, "errors": errors, "excluded_count": len(excluded_ids), "sections": split_sections(sorted_users, []), "shortlist_ids": [], "clicked_ids": [], "notes": {}}
 
 
 @app.get("/api/saves", dependencies=[Depends(require_auth)])
 async def list_saves():
-    saves = kv_get("saved_scrapes", [])
-    return {"saves": [{"id": s["id"], "title": s["title"], "created_at": s["created_at"], "days": s.get("days", 0), "total": len(s.get("users", [])), "shortlist_count": len(s.get("shortlist_ids", [])), "clicked_count": len(s.get("clicked_ids", []))} for s in saves]}
+    return {"saves": [{"id": s["id"], "title": s["title"], "created_at": s["created_at"], "days": s.get("days", 0), "total": len(s.get("users", [])), "shortlist_count": len(s.get("shortlist_ids", [])), "clicked_count": len(s.get("clicked_ids", []))} for s in kv_get("saved_scrapes", [])]}
 
 
 @app.get("/api/saves/{save_id}", dependencies=[Depends(require_auth)])
@@ -1302,11 +1615,8 @@ async def rename_save(save_id: str, req: RenameSaveRequest):
 
 @app.delete("/api/saves/{save_id}", dependencies=[Depends(require_auth)])
 async def delete_save(save_id: str):
-    saves = kv_get("saved_scrapes", [])
-    filtered = [s for s in saves if s["id"] != save_id]
-    if len(filtered) == len(saves):
-        raise HTTPException(status_code=404, detail="Saved scrape not found")
-    kv_set("saved_scrapes", filtered)
+    saves = [s for s in kv_get("saved_scrapes", []) if s["id"] != save_id]
+    kv_set("saved_scrapes", saves)
     return {"deleted": save_id}
 
 
@@ -1353,10 +1663,9 @@ async def merge_saves(req: MergeSavesRequest):
                     merged[uid]["msg_count"] = merged[uid].get("msg_count", 1) + u.get("msg_count", 1)
     users = sorted(merged.values(), key=lambda x: (x.get("msg_count", 1), x.get("last_seen_ts", 0)), reverse=True)
     new_id = f"merge_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
-    rec = {"id": new_id, "title": req.title.strip() or f"Merged ({len(users)})", "account_id": "merged", "days": 0, "created_at": datetime.now(timezone.utc).isoformat(), "excluded_count": 0, "shortlist_ids": [], "clicked_ids": [], "notes": {}, "users": users}
-    saves.insert(0, rec)
+    saves.insert(0, {"id": new_id, "title": req.title.strip() or f"Merged ({len(users)})", "account_id": "merged", "days": 0, "created_at": datetime.now(timezone.utc).isoformat(), "excluded_count": 0, "shortlist_ids": [], "clicked_ids": [], "notes": {}, "users": users})
     kv_set("saved_scrapes", saves)
-    return {"id": new_id, "title": rec["title"], "total": len(users)}
+    return {"id": new_id}
 
 
 @app.post("/api/saves/shortlist-copy", dependencies=[Depends(require_auth)])
@@ -1368,10 +1677,9 @@ async def create_shortlist_save(req: ShortlistSaveRequest):
     wanted = set(int(x) for x in req.user_ids)
     filtered_users = [u for u in source.get("users", []) if int(u["id"]) in wanted]
     new_id = f"short_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
-    new_rec = {"id": new_id, "title": req.title.strip() or f"Shortlist - {source['title']} ({len(filtered_users)})", "account_id": source.get("account_id", ""), "days": source.get("days", 0), "created_at": datetime.now(timezone.utc).isoformat(), "excluded_count": 0, "shortlist_ids": [int(u["id"]) for u in filtered_users], "clicked_ids": [], "notes": source.get("notes", {}), "users": filtered_users}
-    saves.insert(0, new_rec)
+    saves.insert(0, {"id": new_id, "title": req.title.strip() or f"Shortlist - {source['title']} ({len(filtered_users)})", "account_id": source.get("account_id", ""), "days": source.get("days", 0), "created_at": datetime.now(timezone.utc).isoformat(), "excluded_count": 0, "shortlist_ids": [int(u["id"]) for u in filtered_users], "clicked_ids": [], "notes": source.get("notes", {}), "users": filtered_users})
     kv_set("saved_scrapes", saves)
-    return {"id": new_id, "title": new_rec["title"], "total": len(filtered_users)}
+    return {"id": new_id}
 
 
 @app.post("/api/saves/{save_id}/remove-filtered", dependencies=[Depends(require_auth)])
@@ -1431,11 +1739,13 @@ async def download_save_txt(save_id: str, section: str = "usernames"):
 async def export_backup():
     bundle = {
         "api_config": get_api_config(),
-        "ai_config": get_ai_config(),
+        "ai_personas": get_personas(),
+        "account_ai_configs": kv_get("account_ai_configs", {}),
+        "ai_reply_logs": kv_get("ai_reply_logs", []),
         "accounts": kv_get("accounts", []),
         "saved_scrapes": kv_get("saved_scrapes", []),
         "group_members_cache": kv_get("group_members_cache", {}),
         "sent_history": kv_get("sent_history", []),
         "exported_at": datetime.now(timezone.utc).isoformat(),
     }
-    return Response(content=json.dumps(bundle, ensure_ascii=False, indent=2), media_type="application/json", headers={"Content-Disposition": 'attachment; filename="tg_scraper_backup_v4.json"'})
+    return Response(content=json.dumps(bundle, ensure_ascii=False, indent=2), media_type="application/json", headers={"Content-Disposition": 'attachment; filename="tg_scraper_backup_v5.json"'})
