@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>TG Scraper Pro v6</title>
+<style>
+  :root { --bg:#0f0f0f; --card:#1b1b1b; --panel:#242424; --txt:#eee; --acc:#ff9800; --bdr:#333; }
+  body.light { --bg:#f4f4f6; --card:#fff; --panel:#eaecef; --txt:#111; --acc:#e65100; --bdr:#ccc; }
+  body { font-family: sans-serif; background: var(--bg); color: var(--txt); margin: 0; padding: 8px; }
+  .topbar { position: sticky; top: 0; z-index: 200; display: flex; justify-content: space-between; align-items: center; background: var(--card); border: 1px solid var(--bdr); border-radius: 10px; padding: 7px 9px; margin-bottom: 8px; gap: 4px; }
+  .icon-btn { background: var(--panel); border: 1px solid var(--bdr); border-radius: 8px; padding: 6px 8px; font-size: 15px; cursor: pointer; color: var(--txt); }
+  .info-ico { cursor: pointer; color: #ffd54f; font-size: 13px; margin-left: 4px; }
+  .card { background: var(--card); border: 1px solid var(--bdr); border-radius: 12px; padding: 10px; margin-bottom: 8px; }
+  .sec-hdr { display: flex; justify-content: space-between; align-items: center; background: var(--panel); color: var(--acc); padding: 10px 12px; border-radius: 8px; font-weight: bold; cursor: pointer; user-select: none; border: 1px solid var(--bdr); }
+  .sec-body { margin-top: 8px; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+  input, select, textarea, button { padding: 8px 10px; border-radius: 7px; border: 1px solid #444; background: #262626; color: #fff; font-size: 13px; }
+  body.light input, body.light select, body.light textarea { background: #fff; color: #111; border-color: #bbb; }
+  input, select, textarea { flex: 1; min-width: 105px; }
+  button { cursor: pointer; font-weight: bold; }
+  .primary { background: var(--acc); color: #000; border: none; }
+  .green { background: #4caf50; color: #fff; border: none; }
+  .red { background: #e53935; color: #fff; border: none; }
+  .hidden { display: none !important; }
+  .status { color: #ffd54f; font-size: 12px; margin-top: 4px; word-break: break-word; }
+  .err { color: #ff6e6e; font-size: 12px; }
+  .ok { color: #69f0ae; font-size: 12px; }
+  .log-box { background: #0b0b0b; color: #80cbc4; font-family: monospace; font-size: 11px; max-height: 240px; overflow-y: auto; padding: 6px; border-radius: 6px; border: 1px solid #333; margin-top: 6px; }
+  .log-item { border-bottom: 1px solid #222; padding: 5px 2px; }
+  .groups-box { max-height: 200px; overflow-y: auto; background: #121212; border: 1px solid #333; border-radius: 8px; padding: 6px; }
+  .grp-row { display: flex; align-items: center; gap: 8px; padding: 4px 2px; border-bottom: 1px solid #222; }
+  .tabs { display: flex; gap: 5px; flex-wrap: wrap; margin: 8px 0; }
+  .tab { background: var(--card); color: var(--acc); border: 1px solid var(--acc); font-size: 12px; padding: 6px 8px; }
+  .tab.active { background: var(--acc); color: #000; }
+  .user-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 9px 10px; margin: 5px 0; background: var(--panel); border: 2px solid var(--acc); border-radius: 8px; color: var(--acc); text-decoration: none; font-weight: bold; font-size: 14px; }
+  .user-btn.premium { border-color: #b388ff; color: #e1bee7; }
+  .user-btn.clicked { opacity: 0.30; filter: grayscale(1); border-color: #555 !important; }
+  .user-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  .badge { background: #333; color: #ffd54f; border-radius: 4px; padding: 2px 5px; font-size: 10px; margin-left: 4px; }
+  .meta { font-size: 11px; color: #aaa; }
+  .bar { height: 6px; background: #333; border-radius: 4px; overflow: hidden; margin-top: 6px; }
+  .bar-fill { height: 100%; background: #4caf50; width: 0%; }
+  .acc-chip { display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; margin: 4px 0; border-radius: 8px; background: #141414; border: 1px solid #333; cursor: pointer; }
+  .acc-chip.active { border-color: var(--acc); background: #261e10; }
+</style>
+</head>
+<body>
+
+<div id="lock_gate" class="card">
+  <h3>🔒 Enter App Password</h3>
+  <div class="row"><input type="password" id="gate_pass" placeholder="Password"><button class="primary" onclick="unlockApp()">Unlock</button></div>
+  <div id="gate_status" class="err"></div>
+</div>
+
+<div id="api_gate" class="card hidden">
+  <h3>⚙️ One-Time API Setup</h3>
+  <div class="row"><input type="number" id="setup_api_id" placeholder="Telegram API ID"><input type="text" id="setup_api_hash" placeholder="Telegram API Hash"></div>
+  <div class="row"><input type="password" id="setup_gemini_key" placeholder="Gemini API Key (shared)"><select id="setup_gemini_model"><option value="gemini-helium">gemini-helium</option><option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option><option value="gemini-3.8-flash">gemini-3.8-flash</option></select></div>
+  <div class="row"><button class="primary" onclick="saveApiSetup()">Save & Verify</button></div>
+  <div id="api_status" class="status"></div>
+</div>
+
+<div id="app_shell" class="hidden">
+  <div class="topbar">
+    <div><b>⚡ TG Pro v6</b> <span id="db_badge" class="badge">DB</span> <span id="cur_acc_badge" class="badge">-</span></div>
+    <div style="display:flex;gap:4px;">
+      <button class="icon-btn" title="Accounts" onclick="toggleSection('sec_accounts')">👤</button>
+      <button class="icon-btn" title="Direct DM" onclick="toggleSection('sec_dm')">✉️</button>
+      <button class="icon-btn" title="Auto-Sender" onclick="toggleSection('sec_autosend')">🚀</button>
+      <button class="icon-btn" title="AI Controls" onclick="toggleSection('sec_ai')">🤖</button>
+      <button class="icon-btn" title="AI Logs" onclick="toggleSection('sec_ai_logs')">📋</button>
+      <button class="icon-btn" title="Settings" onclick="toggleSection('sec_settings')">⚙️</button>
+      <button class="icon-btn" title="Theme" onclick="document.body.classList.toggle('light')">🌓</button>
+    </div>
+  </div>
+  <div id="status" class="status" style="padding:0 4px 6px;">Ready.</div>
+
+  <!-- ACCOUNTS -->
+  <div id="sec_accounts" class="card hidden">
+    <b>👤 Accounts <span class="info-ico" onclick="alert('Each account keeps its own isolated AI personas, DM/Group AI settings, logs, and saved scrapes.')">ⓘ</span></b>
+    <div id="acc_list"></div>
+    <div class="row"><input id="otp_phone" placeholder="Phone (+91... / +996...)"><button class="green" onclick="sendOtp()">Send OTP</button></div>
+    <div id="otp_step2" class="row hidden"><input id="otp_code" placeholder="OTP"><input id="otp_2fa" type="password" placeholder="2FA"><button class="primary" onclick="confirmOtp()">Login</button></div>
+    <div class="row"><input id="str_session" placeholder="StringSession"><button class="primary" onclick="addSessionAccount()">Add</button></div>
+  </div>
+
+  <!-- CONCISE SETTINGS -->
+  <div id="sec_settings" class="card hidden">
+    <div class="sec-hdr" onclick="toggleSection('api_sub')"><span>🔑 API & Gemini Keys</span><span>▾</span></div>
+    <div id="api_sub" class="sec-body hidden">
+      <div class="row"><input type="number" id="edit_api_id" placeholder="API ID"><input type="text" id="edit_api_hash" placeholder="API Hash"></div>
+      <div class="row"><input type="password" id="edit_gemini_key" placeholder="Gemini Key (blank=keep)"><select id="edit_gemini_model"><option value="gemini-helium">gemini-helium</option><option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option><option value="gemini-3.8-flash">gemini-3.8-flash</option></select></div>
+      <div class="row"><button class="primary" onclick="updateGlobalApi()">Save</button><button class="green" onclick="testGeminiNow()">Test</button></div>
+      <div id="gemini_test_out" class="meta"></div>
+    </div>
+    <div class="sec-hdr" style="margin-top:6px;" onclick="toggleSection('pass_sub')"><span>🔒 Password Lock</span><span>▾</span></div>
+    <div id="pass_sub" class="sec-body hidden">
+      <div class="row"><input type="password" id="cur_pass" placeholder="Current"><input type="password" id="new_pass" placeholder="New"><label style="font-size:12px;"><input type="checkbox" id="pass_enabled" checked> On</label><button class="primary" onclick="updatePassword()">Save</button></div>
+    </div>
+    <div class="sec-hdr" style="margin-top:6px;" onclick="toggleSection('msg_sub')"><span>💬 Outreach Templates</span><span>▾</span></div>
+    <div id="msg_sub" class="sec-body hidden">
+      <div class="row"><input id="msg_input" placeholder="Add template"><button class="green" onclick="addMessage()">+</button><label style="font-size:12px;"><input type="checkbox" id="auto_rotate" checked> Rotate</label></div>
+      <div id="msgs_list" class="row"></div>
+    </div>
+  </div>
+
+  <!-- DIRECT DM -->
+  <div id="sec_dm" class="card hidden">
+    <b>✉️ Quick DM <span class="info-ico" onclick="alert('Open any DM in Telegram or send directly with Spintax like {Hi|Hey}.')">ⓘ</span></b>
+    <div class="row"><input id="dm_target" placeholder="@username or ID"><button class="primary" onclick="openDmApp()">Open</button></div>
+    <div class="row"><textarea id="dm_text" rows="2" placeholder="Message"></textarea></div>
+    <div class="row"><button class="green" onclick="sendDirectDm()">Send</button></div>
+  </div>
+
+  <!-- AUTO-SENDER -->
+  <div id="sec_autosend" class="card hidden">
+    <b>🚀 Auto-Sender <span class="info-ico" onclick="alert('Sends saved messages one-by-one to visible members with delays, skip-sent memory, and FloodWait protection.')">ⓘ</span></b>
+    <div class="row"><input type="number" id="as_dmin" value="60" min="3" placeholder="Min s"><input type="number" id="as_dmax" value="120" min="3" placeholder="Max s"><input type="number" id="as_limit" value="25" min="1" placeholder="Limit"></div>
+    <div class="row"><label style="font-size:12px;"><input type="checkbox" id="as_rotate" checked> Rotate</label><label style="font-size:12px;"><input type="checkbox" id="as_skip_sent" checked> Skip sent</label></div>
+    <div class="row"><button class="green" onclick="startAutoSend()">Start</button><button class="primary" onclick="togglePauseAutoSend()">Pause</button><button class="red" onclick="stopAutoSend()">Stop</button></div>
+    <div id="as_stats" class="meta">Idle</div>
+    <div id="as_logs" class="log-box"></div>
+  </div>
+
+  <!-- AI CONTROLS (PER ACCOUNT) -->
+  <div id="sec_ai" class="card hidden">
+    <b>🤖 AI Studio <span class="info-ico" onclick="alert('Configure DM AI and Group AI independently for the active account, create multiple characters with gender & behaviour, and set reply gaps.')">ⓘ</span></b>
+
+    <div class="sec-hdr" style="margin-top:6px;" onclick="toggleSection('ai_personas_box')"><span>🎭 Manage AI Personalities</span><span>▾</span></div>
+    <div id="ai_personas_box" class="sec-body hidden">
+      <div id="persona_list"></div>
+      <div class="row"><button class="green" onclick="newPersonaForm()">+ New Character</button></div>
+      <div class="row">
+        <input id="p_id" type="hidden">
+        <input id="p_name" placeholder="Name">
+        <select id="p_gender"><option value="unspecified">Gender: Unspecified</option><option value="male">Male</option><option value="female">Female</option><option value="non-binary">Non-binary</option></select>
+        <input id="p_age" placeholder="Age" style="max-width:70px;">
+        <input id="p_country" placeholder="Country">
+      </div>
+      <div class="row">
+        <select id="p_behaviour">
+          <option value="none">Behaviour: None (use prompt)</option>
+          <option value="friendly">Friendly</option><option value="funny">Funny</option><option value="romantic">Romantic</option>
+          <option value="sarcastic">Sarcastic</option><option value="roast">Roast</option><option value="smart">Smart</option><option value="group_promo">Bio Group Promo</option>
+        </select>
+        <input id="p_bio" placeholder="Bio / intro">
+      </div>
+      <div class="row"><textarea id="p_prompt" rows="2" placeholder="Character prompt / instructions"></textarea></div>
+      <div class="row"><button class="primary" onclick="savePersona()">Save Character</button></div>
+    </div>
+
+    <div class="sec-hdr" style="margin-top:6px;" onclick="toggleSection('ai_dm_box')"><span>💬 DM AI</span><span>▾</span></div>
+    <div id="ai_dm_box" class="sec-body hidden">
+      <div class="row"><label style="font-size:12px;"><input type="checkbox" id="dm_ai_on" checked> On</label><select id="dm_ai_mode"><option value="ai">AI</option><option value="fixed">Fixed</option></select><select id="dm_ai_persona"></select></div>
+      <div class="row"><textarea id="dm_ai_prompt" rows="2" placeholder="Extra DM prompt"></textarea><textarea id="dm_ai_fixed" rows="2" placeholder="Fixed DM lines"></textarea></div>
+      <div class="row"><textarea id="dm_ai_overrides" rows="1" placeholder='Overrides JSON {"user":"romantic"}'></textarea></div>
+    </div>
+
+    <div class="sec-hdr" style="margin-top:6px;" onclick="toggleSection('ai_grp_box')"><span>👥 Group AI</span><span>▾</span></div>
+    <div id="ai_grp_box" class="sec-body hidden">
+      <div class="row"><label style="font-size:12px;"><input type="checkbox" id="grp_ai_on" checked> On</label><select id="grp_ai_mode"><option value="ai">AI</option><option value="fixed">Fixed</option></select><select id="grp_ai_persona"></select></div>
+      <div class="row"><label style="font-size:12px;"><input type="checkbox" id="grp_never_links" checked> No links</label><label style="font-size:12px;"><input type="checkbox" id="grp_bio_promo"> Bio promo</label><input type="number" id="grp_promo_after" value="4" min="1" style="max-width:65px;"></div>
+      <div class="row"><label style="font-size:12px;"><input type="checkbox" id="grp_rand_reply"> Random replies</label><label style="font-size:12px;"><input type="checkbox" id="grp_force_talk"> Force talk</label><input type="number" id="grp_force_int" value="180" min="30" style="max-width:75px;"></div>
+      <div class="row"><input id="grp_force_ids" placeholder="Group IDs comma-separated"><textarea id="grp_ai_prompt" rows="1" placeholder="Group prompt"></textarea></div>
+    </div>
+
+    <div class="sec-hdr" style="margin-top:6px;" onclick="toggleSection('ai_guard_box')"><span>🛡️ Anti-Spam, Stickers & Limits</span><span>▾</span></div>
+    <div id="ai_guard_box" class="sec-body hidden">
+      <div class="row">
+        <label class="meta">Min gap (s): <input type="number" id="ai_gap" value="15" min="3" style="width:60px;"></label>
+        <label class="meta">Max/hr: <input type="number" id="ai_max_hr" value="60" min="5" style="width:60px;"></label>
+        <label class="meta">Max words: <input type="number" id="ai_words" value="18" min="5" style="width:60px;"></label>
+      </div>
+      <div class="row">
+        <label class="meta">Emoji %: <input type="number" id="ai_emoji_pct" value="25" min="0" max="100" style="width:60px;"></label>
+        <label class="meta">Sticker %: <input type="number" id="ai_sticker_pct" value="12" min="0" max="100" style="width:60px;"></label>
+        <label class="meta">Dur (m): <input type="number" id="ai_dur" value="60" min="1" style="width:60px;"></label>
+      </div>
+      <div class="row">
+        <label style="font-size:12px;"><input type="checkbox" id="ai_strip_punct" checked> Strip . - _</label>
+        <label style="font-size:12px;"><input type="checkbox" id="ai_typing" checked> Typing</label>
+        <label style="font-size:12px;"><input type="checkbox" id="ai_lang" checked> Match lang</label>
+        <label style="font-size:12px;"><input type="checkbox" id="ai_quiet"> Quiet hrs</label>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:8px;"><button class="primary" onclick="saveAccountAiConfig()">Save</button><button class="green" onclick="startAiForAccount()">Start AI</button><button class="red" onclick="stopAiForAccount()">Stop</button></div>
+    <div id="ai_acc_status" class="meta">Idle</div>
+  </div>
+
+  <!-- AI LOGS WITH FILTER / SHORTLIST -->
+  <div id="sec_ai_logs" class="card hidden">
+    <div class="row">
+      <b>📋 Logs <span class="info-ico" onclick="alert('Filter this account logs by group/chat, type (DM/GROUP), user, or time.')">ⓘ</span></b>
+      <input id="log_filter_where" placeholder="Filter group/chat..." oninput="renderAiLogs()" style="max-width:130px;">
+      <select id="log_filter_type" onchange="renderAiLogs()" style="max-width:105px;"><option value="">All types</option><option value="DM">DM</option><option value="GROUP">GROUP</option><option value="GROUP_AUTO">GROUP_AUTO</option></select>
+      <select id="log_filter_time" onchange="renderAiLogs()" style="max-width:100px;"><option value="all">All time</option><option value="today">Today</option></select>
+      <button onclick="loadAiLogs()">↻</button><button class="red" onclick="clearAiLogs()">Clear</button>
+    </div>
+    <div id="ai_logs_box" class="log-box"></div>
+  </div>
+
+  <!-- GROUPS & SCRAPER -->
+  <div class="card">
+    <div class="sec-hdr" onclick="toggleSection('sec_groups')"><span>📂 Groups & Scraper (<span id="grp_count">0</span>)</span><span>▾</span></div>
+    <div id="sec_groups" class="sec-body hidden">
+      <div class="row"><button class="primary" onclick="loadGroups()">Load</button><input type="number" id="days_input" value="2" min="1" max="30" style="max-width:65px;"><input id="save_name" placeholder="Archive name"></div>
+      <div class="row"><input id="grp_search" placeholder="Search..." oninput="renderGroups()"><button onclick="selectAllGroups(true)">All</button><button onclick="selectAllGroups(false)">None</button></div>
+      <div class="row"><select id="exclude_group_select"><option value="">Exclude: None</option></select><label style="font-size:12px;"><input type="checkbox" id="dedupe_saved"> Dedupe</label></div>
+      <div id="groups_box" class="groups-box hidden"></div>
+      <div class="row"><button class="green" style="width:100%;" onclick="runScrape()">Scrape</button></div>
+    </div>
+  </div>
+
+  <!-- SAVED ARCHIVES -->
+  <div class="card">
+    <div class="sec-hdr" onclick="toggleSection('sec_saves')"><span>💾 Archives (<span id="save_count">0</span>)</span><span>▾</span></div>
+    <div id="sec_saves" class="sec-body hidden">
+      <div class="row"><button onclick="mergeCheckedSaves()">Merge</button><button onclick="downloadBackupJson()">Backup JSON</button></div>
+      <div id="saves_list"></div>
+    </div>
+  </div>
+
+  <!-- MEMBERS -->
+  <div class="card">
+    <div class="sec-hdr" onclick="toggleSection('sec_members')"><span>👥 Members (<span id="mem_total">0</span>)</span><span>▾</span></div>
+    <div id="sec_members" class="sec-body hidden">
+      <div class="bar"><div id="prog_fill" class="bar-fill"></div></div>
+      <div id="prog_txt" class="meta" style="margin:4px 0;"></div>
+      <div class="row"><input id="mem_search" placeholder="Search..." oninput="renderUsers()"><select id="sort_by" onchange="renderUsers()"><option value="msgs_desc">Most Msgs</option><option value="last_seen_desc">Last Seen</option><option value="name_asc">A-Z</option></select></div>
+      <div class="row"><input type="number" id="min_msgs" value="1" min="1" style="max-width:65px;" onchange="renderUsers()"><label style="font-size:12px;"><input type="checkbox" id="only_unclicked" onchange="renderUsers()"> Unclicked</label><label style="font-size:12px;"><input type="checkbox" id="only_premium" onchange="renderUsers()"> 👑</label><label style="font-size:12px;"><input type="checkbox" id="only_photo" onchange="renderUsers()"> 🖼</label></div>
+      <div class="tabs"><button class="tab active" onclick="switchTab('all', this)">All (<span id="c_all">0</span>)</button><button class="tab" onclick="switchTab('premium', this)">👑 (<span id="c_premium">0</span>)</button><button class="tab" onclick="switchTab('usernames', this)">@ (<span id="c_usernames">0</span>)</button><button class="tab" onclick="switchTab('ids_only', this)">ID (<span id="c_ids_only">0</span>)</button><button class="tab" onclick="switchTab('shortlist', this)">★ (<span id="c_shortlist">0</span>)</button></div>
+      <div class="row"><button class="primary" onclick="downloadFile('html')">HTML</button><button onclick="downloadFile('csv')">CSV</button><button onclick="downloadFile('txt')">TXT</button><button class="green" onclick="saveShortlistAsNewArchive()">Save ★</button><button class="red" onclick="removeFilteredUsers()">Remove</button></div>
+      <div id="users_list"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+let token = localStorage.getItem("tg_app_token") || "";
+let activeAccountId = localStorage.getItem("tg_active_acc") || "";
+let loadedGroups = [], allPersonas = [], aiLogsCache = [], pendingLoginId = "", currentSaveId = "";
+let currentSections = { all:[], premium:[], usernames:[], ids_only:[], shortlist:[] };
+let shortlistIds = new Set(), clickedIds = new Set(), userNotes = {}, activeTab = "all";
+let messages = JSON.parse(localStorage.getItem("tg_msgs") || '["hey saw you in the group","come say hi"]');
+
+function authHeaders(){ return { "Content-Type":"application/json", "Authorization":"Bearer "+token }; }
+function setStatus(m){ document.getElementById("status").innerText = m; }
+function openSection(id){ document.getElementById(id).classList.remove("hidden"); }
+function toggleSection(id){
+  document.getElementById(id).classList.toggle("hidden");
+  if(id==="sec_saves") loadSaves();
+  if(id==="sec_accounts") loadAccounts();
+  if(id==="sec_ai") loadPersonas().then(loadAccountAiConfig);
+  if(id==="sec_ai_logs") loadAiLogs();
+}
+
+async function initAuth(){
+  const r = await fetch("/api/auth/status", { headers:{"Authorization":"Bearer "+token} });
+  const d = await r.json();
+  document.getElementById("pass_enabled").checked = !!d.password_enabled;
+  if(d.api_id) document.getElementById("edit_api_id").value = d.api_id;
+  if(d.gemini_model){ document.getElementById("edit_gemini_model").value = d.gemini_model; document.getElementById("setup_gemini_model").value = d.gemini_model; }
+  document.getElementById("db_badge").innerText = d.postgres_connected ? "DB ✓" : "Local";
+  if(!d.password_enabled || d.authenticated){
+    document.getElementById("lock_gate").classList.add("hidden");
+    if(!d.api_configured) document.getElementById("api_gate").classList.remove("hidden");
+    else await showApp();
+  }
+}
+async function unlockApp(){ const r = await fetch("/api/auth/unlock",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:document.getElementById("gate_pass").value})}); const d = await r.json(); if(!r.ok) return (document.getElementById("gate_status").innerText=d.detail||"Wrong"); token=d.token; localStorage.setItem("tg_app_token",token); await initAuth(); }
+async function saveApiSetup(){ const out=document.getElementById("api_status"); const r=await fetch("/api/config/api",{method:"POST",headers:authHeaders(),body:JSON.stringify({api_id:Number(document.getElementById("setup_api_id").value),api_hash:document.getElementById("setup_api_hash").value.trim(),gemini_api_key:document.getElementById("setup_gemini_key").value.trim(),gemini_model:document.getElementById("setup_gemini_model").value})}); const d=await r.json(); if(!r.ok){out.className="err";out.innerText=d.detail;return;} document.getElementById("api_gate").classList.add("hidden"); await showApp(); }
+async function updateGlobalApi(){ const out=document.getElementById("gemini_test_out"); const r=await fetch("/api/config/api",{method:"POST",headers:authHeaders(),body:JSON.stringify({api_id:Number(document.getElementById("edit_api_id").value),api_hash:document.getElementById("edit_api_hash").value.trim(),gemini_api_key:document.getElementById("edit_gemini_key").value.trim(),gemini_model:document.getElementById("edit_gemini_model").value})}); const d=await r.json(); out.className=r.ok?"ok":"err"; out.innerText=d.gemini_message||d.detail; }
+async function testGeminiNow(){ const out=document.getElementById("gemini_test_out"); const r=await fetch("/api/config/test-gemini",{method:"POST",headers:authHeaders()}); const d=await r.json(); out.className=d.ok?"ok":"err"; out.innerText=d.message; }
+async function showApp(){ document.getElementById("lock_gate").classList.add("hidden"); document.getElementById("api_gate").classList.add("hidden"); document.getElementById("app_shell").classList.remove("hidden"); renderMessages(); await loadAccounts(); await loadSaves(); setInterval(pollBackground,3500); }
+async function updatePassword(){ const r=await fetch("/api/auth/update",{method:"POST",headers:authHeaders(),body:JSON.stringify({enabled:document.getElementById("pass_enabled").checked,current_password:document.getElementById("cur_pass").value,new_password:document.getElementById("new_pass").value})}); const d=await r.json(); if(r.ok){token=d.token;localStorage.setItem("tg_app_token",token);setStatus("Saved");}else setStatus(d.detail); }
+
+async function loadAccounts(){
+  const r = await fetch("/api/accounts",{headers:authHeaders()}); const d = await r.json();
+  const accs = d.accounts || [];
+  if(!accs.find(a=>a.id===activeAccountId) && accs.length){ activeAccountId=accs[0].id; localStorage.setItem("tg_active_acc",activeAccountId); }
+  const cur = accs.find(a=>a.id===activeAccountId);
+  document.getElementById("cur_acc_badge").innerText = cur ? cur.label : "-";
+  document.getElementById("acc_list").innerHTML = accs.map(a=>`<div class="acc-chip ${a.id===activeAccountId?'active':''}" onclick="selectAccount('${a.id}')"><div><b>${a.label}</b> <span class="meta">${a.username?'@'+a.username:''}</span></div><button class="red" style="flex:0" onclick="event.stopPropagation();logoutAccount('${a.id}')">Logout</button></div>`).join("") || "<p class='meta'>No accounts.</p>";
+}
+function selectAccount(id){
+  activeAccountId=id; localStorage.setItem("tg_active_acc",id);
+  currentSaveId=""; currentSections={all:[],premium:[],usernames:[],ids_only:[],shortlist:[]}; loadedGroups=[];
+  renderSections(); document.getElementById("groups_box").classList.add("hidden");
+  loadAccounts().then(()=>{ loadSaves(); loadPersonas().then(loadAccountAiConfig); loadAiLogs(); });
+  setStatus("Switched account data.");
+}
+async function sendOtp(){ const r=await fetch("/api/accounts/send-code",{method:"POST",headers:authHeaders(),body:JSON.stringify({phone:document.getElementById("otp_phone").value.trim()})}); const d=await r.json(); if(!r.ok) return setStatus(d.detail); pendingLoginId=d.login_id; document.getElementById("otp_step2").classList.remove("hidden"); }
+async function confirmOtp(){ const r=await fetch("/api/accounts/sign-in",{method:"POST",headers:authHeaders(),body:JSON.stringify({login_id:pendingLoginId,code:document.getElementById("otp_code").value.trim(),password:document.getElementById("otp_2fa").value})}); const d=await r.json(); if(!r.ok) return setStatus(d.detail); document.getElementById("otp_step2").classList.add("hidden"); activeAccountId=d.id; await loadAccounts(); }
+async function addSessionAccount(){ const r=await fetch("/api/accounts/add-session",{method:"POST",headers:authHeaders(),body:JSON.stringify({session:document.getElementById("str_session").value.trim()})}); const d=await r.json(); if(!r.ok) return setStatus(d.detail); activeAccountId=d.id; await loadAccounts(); }
+async function logoutAccount(id){ await fetch(`/api/accounts/${id}`,{method:"DELETE",headers:authHeaders()}); await loadAccounts(); }
+
+function newPersonaForm(){ document.getElementById("p_id").value=""; document.getElementById("p_name").value=""; document.getElementById("p_age").value=""; document.getElementById("p_country").value=""; document.getElementById("p_bio").value=""; document.getElementById("p_prompt").value=""; document.getElementById("p_gender").value="unspecified"; document.getElementById("p_behaviour").value="friendly"; }
+async function loadPersonas(){
+  if(!activeAccountId) return;
+  const r = await fetch(`/api/personas/${activeAccountId}`,{headers:authHeaders()}); if(!r.ok) return;
+  allPersonas = (await r.json()).personas || [];
+  const opts = allPersonas.map(p=>`<option value="${p.id}">${p.name} (${p.gender}, ${p.behaviour})</option>`).join("");
+  document.getElementById("dm_ai_persona").innerHTML = opts;
+  document.getElementById("grp_ai_persona").innerHTML = opts;
+  document.getElementById("persona_list").innerHTML = allPersonas.map(p=>`<div class="acc-chip"><div><b>${p.name}</b> <span class="meta">${p.gender} • ${p.behaviour}</span></div><div style="display:flex;gap:4px;"><button onclick="editPersona('${p.id}')">Edit</button><button class="red" onclick="deletePersona('${p.id}')">Del</button></div></div>`).join("");
+}
+function editPersona(id){ const p=allPersonas.find(x=>x.id===id); if(!p) return; document.getElementById("p_id").value=p.id; document.getElementById("p_name").value=p.name; document.getElementById("p_gender").value=p.gender||'unspecified'; document.getElementById("p_age").value=p.age||''; document.getElementById("p_country").value=p.country||''; document.getElementById("p_behaviour").value=p.behaviour||'friendly'; document.getElementById("p_bio").value=p.bio||''; document.getElementById("p_prompt").value=p.system_prompt||''; }
+async function savePersona(){ if(!activeAccountId) return; await fetch(`/api/personas/${activeAccountId}`,{method:"POST",headers:authHeaders(),body:JSON.stringify({id:document.getElementById("p_id").value,name:document.getElementById("p_name").value,gender:document.getElementById("p_gender").value,age:document.getElementById("p_age").value,country:document.getElementById("p_country").value,behaviour:document.getElementById("p_behaviour").value,bio:document.getElementById("p_bio").value,system_prompt:document.getElementById("p_prompt").value})}); newPersonaForm(); await loadPersonas(); setStatus("Character saved."); }
+async function deletePersona(id){ await fetch(`/api/personas/${activeAccountId}/${id}`,{method:"DELETE",headers:authHeaders()}); await loadPersonas(); }
+
+async function loadAccountAiConfig(){
+  if(!activeAccountId) return;
+  const r = await fetch(`/api/ai/account/${activeAccountId}/config`,{headers:authHeaders()}); if(!r.ok) return;
+  const c = await r.json(), d = c.dm_ai||{}, g = c.group_ai||{};
+  document.getElementById("dm_ai_on").checked=!!d.enabled; document.getElementById("dm_ai_mode").value=d.mode||'ai'; if(d.persona_id) document.getElementById("dm_ai_persona").value=d.persona_id;
+  document.getElementById("dm_ai_prompt").value=d.custom_prompt||''; document.getElementById("dm_ai_fixed").value=(d.fixed_messages||[]).join("\n"); document.getElementById("dm_ai_overrides").value=JSON.stringify(d.user_style_overrides||{});
+  document.getElementById("grp_ai_on").checked=!!g.enabled; document.getElementById("grp_ai_mode").value=g.mode||'ai'; if(g.persona_id) document.getElementById("grp_ai_persona").value=g.persona_id;
+  document.getElementById("grp_never_links").checked=g.never_send_links!==false; document.getElementById("grp_bio_promo").checked=!!g.gradual_bio_promo; document.getElementById("grp_promo_after").value=g.promo_after_msgs||4;
+  document.getElementById("grp_rand_reply").checked=!!g.reply_random_group_msg; document.getElementById("grp_force_talk").checked=!!g.force_group_talk; document.getElementById("grp_force_int").value=g.force_group_interval_sec||180;
+  document.getElementById("grp_force_ids").value=(g.force_group_ids||[]).join(","); document.getElementById("grp_ai_prompt").value=g.custom_prompt||'';
+  document.getElementById("ai_gap").value=c.min_reply_gap_sec||15; document.getElementById("ai_max_hr").value=c.max_replies_per_hour||60; document.getElementById("ai_words").value=c.max_reply_words||18;
+  document.getElementById("ai_emoji_pct").value=Math.round((c.emoji_chance||0.25)*100); document.getElementById("ai_sticker_pct").value=Math.round((c.sticker_chance||0.12)*100); document.getElementById("ai_dur").value=c.duration_minutes||60;
+  document.getElementById("ai_strip_punct").checked=c.strip_ai_punctuation!==false; document.getElementById("ai_typing").checked=c.typing_simulation!==false; document.getElementById("ai_lang").checked=c.reply_language_match!==false; document.getElementById("ai_quiet").checked=!!c.quiet_hours_enabled;
+}
+async function saveAccountAiConfig(){
+  if(!activeAccountId) return;
+  let dmOv={}; try{dmOv=JSON.parse(document.getElementById("dm_ai_overrides").value||"{}");}catch{return setStatus("Bad overrides JSON");}
+  await fetch(`/api/ai/account/${activeAccountId}/config`,{method:"POST",headers:authHeaders(),body:JSON.stringify({
+    dm_ai:{enabled:document.getElementById("dm_ai_on").checked,mode:document.getElementById("dm_ai_mode").value,persona_id:document.getElementById("dm_ai_persona").value,fixed_messages:document.getElementById("dm_ai_fixed").value.split("\n").map(x=>x.trim()).filter(Boolean),custom_prompt:document.getElementById("dm_ai_prompt").value,user_style_overrides:dmOv},
+    group_ai:{enabled:document.getElementById("grp_ai_on").checked,mode:document.getElementById("grp_ai_mode").value,persona_id:document.getElementById("grp_ai_persona").value,never_send_links:document.getElementById("grp_never_links").checked,gradual_bio_promo:document.getElementById("grp_bio_promo").checked,promo_after_msgs:Number(document.getElementById("grp_promo_after").value)||4,reply_random_group_msg:document.getElementById("grp_rand_reply").checked,force_group_talk:document.getElementById("grp_force_talk").checked,force_group_interval_sec:Number(document.getElementById("grp_force_int").value)||180,force_group_ids:document.getElementById("grp_force_ids").value.split(",").map(x=>Number(x.trim())).filter(Boolean),custom_prompt:document.getElementById("grp_ai_prompt").value},
+    duration_minutes:Number(document.getElementById("ai_dur").value)||60,min_reply_gap_sec:Number(document.getElementById("ai_gap").value)||15,max_replies_per_hour:Number(document.getElementById("ai_max_hr").value)||60,max_reply_words:Number(document.getElementById("ai_words").value)||18,
+    emoji_chance:(Number(document.getElementById("ai_emoji_pct").value)||0)/100,sticker_chance:(Number(document.getElementById("ai_sticker_pct").value)||0)/100,
+    strip_ai_punctuation:document.getElementById("ai_strip_punct").checked,typing_simulation:document.getElementById("ai_typing").checked,reply_language_match:document.getElementById("ai_lang").checked,quiet_hours_enabled:document.getElementById("ai_quiet").checked
+  })});
+  setStatus("Saved AI config.");
+}
+async function startAiForAccount(){ await saveAccountAiConfig(); const r=await fetch("/api/ai/start",{method:"POST",headers:authHeaders(),body:JSON.stringify({account_id:activeAccountId,duration_minutes:Number(document.getElementById("ai_dur").value)||60})}); const d=await r.json(); setStatus(r.ok?"AI started!":d.detail); }
+async function stopAiForAccount(){ await fetch(`/api/ai/stop/${activeAccountId}`,{method:"POST",headers:authHeaders()}); setStatus("Stopping AI."); }
+
+async function loadAiLogs(){ if(!activeAccountId) return; const r=await fetch(`/api/ai/logs/${activeAccountId}`,{headers:authHeaders()}); if(!r.ok) return; aiLogsCache=(await r.json()).logs||[]; renderAiLogs(); }
+function renderAiLogs(){
+  const w=(document.getElementById("log_filter_where").value||"").toLowerCase().trim(), t=document.getElementById("log_filter_type").value, tm=document.getElementById("log_filter_time").value;
+  const today=new Date().toISOString().slice(0,10);
+  const rows=aiLogsCache.filter(l=>(!t||l.type===t)&&(!w||`${l.where} ${l.user}`.toLowerCase().includes(w))&&(tm!=="today"||(l.time||"").startsWith(today)));
+  document.getElementById("ai_logs_box").innerHTML=rows.map(l=>`<div class="log-item"><b>[${l.time}] ${l.type}</b> • ${l.where} → <i>${l.user}</i> (${l.persona}/${l.style})<br><span class="meta">In: ${l.incoming||'-'}</span><br><span style="color:${l.status==='SENT'?'#69f0ae':'#ff6e6e'}">${l.reply||l.error}</span></div>`).join("")||"No logs.";
+}
+async function clearAiLogs(){ await fetch(`/api/ai/logs/${activeAccountId}`,{method:"DELETE",headers:authHeaders()}); await loadAiLogs(); }
+
+async function pollBackground(){
+  try{
+    const [asR,aiR]=await Promise.all([fetch("/api/autosend/status",{headers:authHeaders()}),fetch("/api/ai/status",{headers:authHeaders()})]);
+    if(asR.ok){const s=await asR.json(); document.getElementById("as_stats").innerText=`${s.running?'ON':'IDLE'} Sent:${s.sent} Fail:${s.failed} Skip:${s.skipped}`; document.getElementById("as_logs").innerHTML=(s.logs||[]).join("<br>");}
+    if(aiR.ok){const st=((await aiR.json()).states||{})[activeAccountId]; document.getElementById("ai_acc_status").innerText=st?`${st.running?'ON':'IDLE'} Replies:${st.replies_sent} GroupAuto:${st.group_msgs_sent} ${st.last_error||''}`:"Idle";}
+  }catch{}
+}
+
+function openDmApp(){ const raw=document.getElementById("dm_target").value.trim(); if(!raw) return; location.href=/^\d+$/.test(raw)?`tg://openmessage?user_id=${raw}`:`tg://resolve?domain=${raw.replace(/^@/,'')}`; }
+async function sendDirectDm(){ const r=await fetch("/api/dm/send",{method:"POST",headers:authHeaders(),body:JSON.stringify({account_id:activeAccountId,target:document.getElementById("dm_target").value.trim(),message:document.getElementById("dm_text").value})}); setStatus(r.ok?"DM sent":"DM failed"); }
+async function startAutoSend(){ const targets=getFilteredUsers().map(u=>({id:u.id,username:u.username,name:u.name})); if(!targets.length) return; await fetch("/api/autosend/start",{method:"POST",headers:authHeaders(),body:JSON.stringify({account_id:activeAccountId,targets,messages,rotate:document.getElementById("as_rotate").checked,delay_min:Number(document.getElementById("as_dmin").value)||60,delay_max:Number(document.getElementById("as_dmax").value)||120,daily_limit:Number(document.getElementById("as_limit").value)||25,skip_already_sent:document.getElementById("as_skip_sent").checked})}); }
+async function togglePauseAutoSend(){ await fetch("/api/autosend/pause",{method:"POST",headers:authHeaders()}); }
+async function stopAutoSend(){ await fetch("/api/autosend/stop",{method:"POST",headers:authHeaders()}); }
+
+async function loadGroups(){ if(!activeAccountId) return; setStatus("Loading..."); const r=await fetch(`/api/groups/${activeAccountId}`,{headers:authHeaders()}); const d=await r.json(); loadedGroups=d.groups||[]; document.getElementById("grp_count").innerText=loadedGroups.length; renderGroups(); document.getElementById("groups_box").classList.remove("hidden"); document.getElementById("exclude_group_select").innerHTML=`<option value="">Exclude: None</option>`+loadedGroups.map(g=>`<option value="${g.id}" data-hash="${g.access_hash??''}">${g.title}</option>`).join(""); setStatus(`Loaded ${loadedGroups.length} groups.`); }
+function renderGroups(){ const q=document.getElementById("grp_search").value.toLowerCase().trim(); document.getElementById("groups_box").innerHTML=loadedGroups.filter(g=>!q||g.title.toLowerCase().includes(q)).map(g=>`<div class="grp-row"><input type="checkbox" class="grp-chk" value="${g.id}" data-hash="${g.access_hash??''}" data-title="${encodeURIComponent(g.title)}"><span>${g.title}</span></div>`).join(""); }
+function selectAllGroups(v){ document.querySelectorAll(".grp-chk").forEach(c=>c.checked=v); }
+async function runScrape(){ const groups=Array.from(document.querySelectorAll(".grp-chk:checked")).map(c=>({id:Number(c.value),access_hash:c.dataset.hash?Number(c.dataset.hash):null,title:decodeURIComponent(c.dataset.title||"")})); if(!groups.length) return; const ex=document.getElementById("exclude_group_select"), eo=ex.selectedOptions[0]; setStatus("Scraping..."); const r=await fetch("/api/scrape",{method:"POST",headers:authHeaders(),body:JSON.stringify({account_id:activeAccountId,groups,days:Number(document.getElementById("days_input").value)||2,save_name:document.getElementById("save_name").value,exclude_group_id:ex.value?Number(ex.value):null,exclude_group_hash:eo&&eo.dataset.hash?Number(eo.dataset.hash):null,dedupe_with_saved:document.getElementById("dedupe_saved").checked})}); const d=await r.json(); if(!r.ok) return setStatus(d.detail); currentSaveId=d.save_id; currentSections=d.sections; shortlistIds=new Set(); clickedIds=new Set(); renderSections(); openSection("sec_members"); await loadSaves(); setStatus(`Saved ${d.title}`); }
+async function loadSaves(){ if(!activeAccountId) return; const r=await fetch(`/api/saves?account_id=${activeAccountId}`,{headers:authHeaders()}); const saves=(await r.json()).saves||[]; document.getElementById("save_count").innerText=saves.length; document.getElementById("saves_list").innerHTML=saves.map(s=>`<div class="acc-chip"><div><input type="checkbox" class="merge-chk" value="${s.id}" style="min-width:16px;flex:0"> <b>${s.title}</b> <span class="meta">(${s.total})</span></div><div style="display:flex;gap:4px;"><button onclick="openSave('${s.id}')">Open</button><button onclick="renameSave('${s.id}','${s.title.replace(/'/g,'')}')">Rename</button><button class="red" onclick="deleteSave('${s.id}')">Del</button></div></div>`).join("")||"<p class='meta'>No archives for this account.</p>"; }
+async function openSave(id){ const r=await fetch(`/api/saves/${id}`,{headers:authHeaders()}); const d=await r.json(); currentSaveId=d.id; currentSections=d.sections; shortlistIds=new Set(d.shortlist_ids||[]); clickedIds=new Set(d.clicked_ids||[]); userNotes=d.notes||{}; renderSections(); openSection("sec_members"); }
+async function renameSave(id,o){ const title=prompt("Name:",o); if(!title) return; await fetch(`/api/saves/${id}/rename`,{method:"PATCH",headers:authHeaders(),body:JSON.stringify({title})}); await loadSaves(); }
+async function deleteSave(id){ if(!confirm("Delete?")) return; await fetch(`/api/saves/${id}`,{method:"DELETE",headers:authHeaders()}); await loadSaves(); }
+async function mergeCheckedSaves(){ const ids=Array.from(document.querySelectorAll(".merge-chk:checked")).map(c=>c.value); if(ids.length<2) return; await fetch("/api/saves/merge",{method:"POST",headers:authHeaders(),body:JSON.stringify({save_ids:ids,title:prompt("Name:","Merged")||"Merged"})}); await loadSaves(); }
+
+function switchTab(t,b){ activeTab=t; document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active")); b.classList.add("active"); renderUsers(); }
+function renderSections(){ document.getElementById("mem_total").innerText=(currentSections.all||[]).length; for(const k of ["all","premium","usernames","ids_only","shortlist"]) document.getElementById("c_"+k).innerText=(currentSections[k]||[]).length; renderUsers(); }
+function getFilteredUsers(){ const q=document.getElementById("mem_search").value.toLowerCase().trim(), m=Number(document.getElementById("min_msgs").value)||1, uo=document.getElementById("only_unclicked").checked, po=document.getElementById("only_premium").checked, pho=document.getElementById("only_photo").checked; let l=(currentSections[activeTab]||[]).filter(u=>(u.msg_count||1)>=m&&(!uo||!clickedIds.has(u.id))&&(!po||u.is_premium)&&(!pho||u.has_photo)&&(!q||`${u.name||''} @${u.username||''} ${u.id}`.toLowerCase().includes(q))); const sb=document.getElementById("sort_by").value; if(sb==="msgs_desc") l.sort((a,b)=>(b.msg_count||0)-(a.msg_count||0)); else if(sb==="last_seen_desc") l.sort((a,b)=>(b.last_seen_ts||0)-(a.last_seen_ts||0)); else if(sb==="name_asc") l.sort((a,b)=>String(a.name||"").localeCompare(String(b.name||""))); return l; }
+async function syncState(){ if(currentSaveId) fetch(`/api/saves/${currentSaveId}/sync-state`,{method:"POST",headers:authHeaders(),body:JSON.stringify({clicked_ids:[...clickedIds],shortlist_ids:[...shortlistIds]})}).catch(()=>{}); }
+function renderUsers(){ const l=getFilteredUsers(), tot=(currentSections.all||[]).length, pct=tot?Math.round(clickedIds.size/tot*100):0; document.getElementById("prog_fill").style.width=pct+"%"; document.getElementById("prog_txt").innerText=`${clickedIds.size}/${tot} (${pct}%) • ${l.length}`; const b=document.getElementById("users_list"); b.innerHTML=""; l.forEach((u,i)=>{ const a=document.createElement("a"); a.className="user-btn"+(u.is_premium?" premium":"")+(clickedIds.has(u.id)?" clicked":""); a.href="javascript:void(0)"; a.innerHTML=`<span>${i+1}. ${u.username?'@'+u.username:u.name}${u.is_premium?' 👑':''}<span class="badge">${u.msg_count||1}</span></span><span class="meta">${u.last_seen||u.time_ago||''}</span>`; a.onclick=()=>{ if(clickedIds.has(u.id)){clickedIds.delete(u.id);syncState();renderUsers();return;} clickedIds.add(u.id);syncState();navigator.clipboard?.writeText(document.getElementById("auto_rotate").checked&&messages.length?messages[i%messages.length]:(messages[0]||"")).catch(()=>{});renderUsers();location.href=u.username?`tg://resolve?domain=${u.username}`:`tg://openmessage?user_id=${u.id}`; }; const st=document.createElement("button"); st.textContent=shortlistIds.has(u.id)?"★":"☆"; st.style.flex="0"; st.onclick=(e)=>{e.stopPropagation();if(shortlistIds.has(u.id))shortlistIds.delete(u.id);else shortlistIds.add(u.id);currentSections.shortlist=(currentSections.all||[]).filter(x=>shortlistIds.has(x.id));syncState();renderSections();}; a.appendChild(st); b.appendChild(a); }); }
+async function saveShortlistAsNewArchive(){ if(!currentSaveId) return; await fetch("/api/saves/shortlist-copy",{method:"POST",headers:authHeaders(),body:JSON.stringify({source_save_id:currentSaveId,section:activeTab,user_ids:[...shortlistIds]})}); await loadSaves(); }
+async function removeFilteredUsers(){ if(!currentSaveId) return; const ids=getFilteredUsers().map(u=>u.id); if(!ids.length||!confirm(`Remove ${ids.length}?`)) return; const r=await fetch(`/api/saves/${currentSaveId}/remove-filtered`,{method:"POST",headers:authHeaders(),body:JSON.stringify({section:activeTab,remove_ids:ids})}); const d=await r.json(); if(r.ok){currentSections=d.sections;renderSections();await loadSaves();} }
+async function downloadFile(fmt){ if(!currentSaveId) return; const r=await fetch(`/api/saves/${currentSaveId}/download-${fmt}?section=${activeTab}`,{headers:{"Authorization":"Bearer "+token}}); const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download=`tg_${activeTab}.${fmt}`;a.click();URL.revokeObjectURL(u); }
+async function downloadBackupJson(){ const r=await fetch("/api/backup/export",{headers:{"Authorization":"Bearer "+token}}); const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download="tg_scraper_backup_v6.json";a.click();URL.revokeObjectURL(u); }
+function addMessage(){ const v=document.getElementById("msg_input").value.trim(); if(!v) return; messages.push(v); localStorage.setItem("tg_msgs",JSON.stringify(messages)); document.getElementById("msg_input").value=""; renderMessages(); }
+function renderMessages(){ document.getElementById("msgs_list").innerHTML=messages.map((m,i)=>`<span class="badge">${m} <button style="padding:1px 4px" onclick="messages.splice(${i},1);localStorage.setItem('tg_msgs',JSON.stringify(messages));renderMessages()">×</button></span>`).join(" "); }
+initAuth();
+</script>
+</body>
+</html>
