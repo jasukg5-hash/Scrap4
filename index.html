@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>TG Scraper Pro v6</title>
+<title>TG Scraper Pro v7</title>
 <style>
   :root { --bg:#0f0f0f; --card:#1b1b1b; --panel:#242424; --txt:#eee; --acc:#ff9800; --bdr:#333; }
   body.light { --bg:#f4f4f6; --card:#fff; --panel:#eaecef; --txt:#111; --acc:#e65100; --bdr:#ccc; }
@@ -25,8 +25,9 @@
   .status { color: #ffd54f; font-size: 12px; margin-top: 4px; word-break: break-word; }
   .err { color: #ff6e6e; font-size: 12px; }
   .ok { color: #69f0ae; font-size: 12px; }
-  .log-box { background: #0b0b0b; color: #80cbc4; font-family: monospace; font-size: 11px; max-height: 240px; overflow-y: auto; padding: 6px; border-radius: 6px; border: 1px solid #333; margin-top: 6px; }
-  .log-item { border-bottom: 1px solid #222; padding: 5px 2px; }
+  .log-box { background: #0b0b0b; color: #80cbc4; font-family: monospace; font-size: 11px; max-height: 260px; overflow-y: auto; padding: 6px; border-radius: 6px; border: 1px solid #333; margin-top: 6px; }
+  .log-item { border-bottom: 1px solid #222; padding: 6px 4px; display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+  .log-item.starred { background: #241e0e; border-left: 3px solid #ffd54f; }
   .groups-box { max-height: 200px; overflow-y: auto; background: #121212; border: 1px solid #333; border-radius: 8px; padding: 6px; }
   .grp-row { display: flex; align-items: center; gap: 8px; padding: 4px 2px; border-bottom: 1px solid #222; }
   .tabs { display: flex; gap: 5px; flex-wrap: wrap; margin: 8px 0; }
@@ -55,14 +56,22 @@
 <div id="api_gate" class="card hidden">
   <h3>⚙️ One-Time API Setup</h3>
   <div class="row"><input type="number" id="setup_api_id" placeholder="Telegram API ID"><input type="text" id="setup_api_hash" placeholder="Telegram API Hash"></div>
-  <div class="row"><input type="password" id="setup_gemini_key" placeholder="Gemini API Key (shared)"><select id="setup_gemini_model"><option value="gemini-helium">gemini-helium</option><option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option><option value="gemini-3.8-flash">gemini-3.8-flash</option></select></div>
+  <div class="row">
+    <input type="password" id="setup_gemini_key" placeholder="Gemini API Key (shared)">
+    <select id="setup_gemini_model">
+      <option value="gemini-helium">gemini-helium (recommended)</option>
+      <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+      <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+      <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+    </select>
+  </div>
   <div class="row"><button class="primary" onclick="saveApiSetup()">Save & Verify</button></div>
   <div id="api_status" class="status"></div>
 </div>
 
 <div id="app_shell" class="hidden">
   <div class="topbar">
-    <div><b>⚡ TG Pro v6</b> <span id="db_badge" class="badge">DB</span> <span id="cur_acc_badge" class="badge">-</span></div>
+    <div><b>⚡ TG Pro v7</b> <span id="db_badge" class="badge">DB</span> <span id="cur_acc_badge" class="badge">-</span></div>
     <div style="display:flex;gap:4px;">
       <button class="icon-btn" title="Accounts" onclick="toggleSection('sec_accounts')">👤</button>
       <button class="icon-btn" title="Direct DM" onclick="toggleSection('sec_dm')">✉️</button>
@@ -89,7 +98,15 @@
     <div class="sec-hdr" onclick="toggleSection('api_sub')"><span>🔑 API & Gemini Keys</span><span>▾</span></div>
     <div id="api_sub" class="sec-body hidden">
       <div class="row"><input type="number" id="edit_api_id" placeholder="API ID"><input type="text" id="edit_api_hash" placeholder="API Hash"></div>
-      <div class="row"><input type="password" id="edit_gemini_key" placeholder="Gemini Key (blank=keep)"><select id="edit_gemini_model"><option value="gemini-helium">gemini-helium</option><option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option><option value="gemini-3.8-flash">gemini-3.8-flash</option></select></div>
+      <div class="row">
+        <input type="password" id="edit_gemini_key" placeholder="Gemini Key (blank=keep)">
+        <select id="edit_gemini_model">
+          <option value="gemini-helium">gemini-helium</option>
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+          <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+          <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+        </select>
+      </div>
       <div class="row"><button class="primary" onclick="updateGlobalApi()">Save</button><button class="green" onclick="testGeminiNow()">Test</button></div>
       <div id="gemini_test_out" class="meta"></div>
     </div>
@@ -101,6 +118,10 @@
     <div id="msg_sub" class="sec-body hidden">
       <div class="row"><input id="msg_input" placeholder="Add template"><button class="green" onclick="addMessage()">+</button><label style="font-size:12px;"><input type="checkbox" id="auto_rotate" checked> Rotate</label></div>
       <div id="msgs_list" class="row"></div>
+    </div>
+    <div class="sec-hdr" style="margin-top:6px;" onclick="toggleSection('backup_sub')"><span>📦 Backup & Restore</span><span>▾</span></div>
+    <div id="backup_sub" class="sec-body hidden">
+      <div class="row"><button onclick="downloadBackupJson()">Export JSON</button><input type="file" id="restore_file" accept=".json" onchange="restoreBackupJson(this)"></div>
     </div>
   </div>
 
@@ -164,7 +185,7 @@
       <div class="row"><input id="grp_force_ids" placeholder="Group IDs comma-separated"><textarea id="grp_ai_prompt" rows="1" placeholder="Group prompt"></textarea></div>
     </div>
 
-    <div class="sec-hdr" style="margin-top:6px;" onclick="toggleSection('ai_guard_box')"><span>🛡️ Anti-Spam, Stickers & Limits</span><span>▾</span></div>
+    <div class="sec-hdr" style="margin-top:6px;" onclick="toggleSection('ai_guard_box')"><span>🛡️ Anti-Spam, Stickers & Rules</span><span>▾</span></div>
     <div id="ai_guard_box" class="sec-body hidden">
       <div class="row">
         <label class="meta">Min gap (s): <input type="number" id="ai_gap" value="15" min="3" style="width:60px;"></label>
@@ -176,6 +197,8 @@
         <label class="meta">Sticker %: <input type="number" id="ai_sticker_pct" value="12" min="0" max="100" style="width:60px;"></label>
         <label class="meta">Dur (m): <input type="number" id="ai_dur" value="60" min="1" style="width:60px;"></label>
       </div>
+      <div class="row"><input id="ai_blacklist" placeholder="Blacklist @user/id (comma)"><input id="ai_whitelist" placeholder="Whitelist @user/id (comma)"></div>
+      <div class="row"><textarea id="ai_keywords" rows="1" placeholder='Keyword triggers JSON {"hi":"hey there {name}"}'></textarea></div>
       <div class="row">
         <label style="font-size:12px;"><input type="checkbox" id="ai_strip_punct" checked> Strip . - _</label>
         <label style="font-size:12px;"><input type="checkbox" id="ai_typing" checked> Typing</label>
@@ -188,14 +211,17 @@
     <div id="ai_acc_status" class="meta">Idle</div>
   </div>
 
-  <!-- AI LOGS WITH FILTER / SHORTLIST -->
+  <!-- AI LOGS WITH SHORTLIST & FILTERS -->
   <div id="sec_ai_logs" class="card hidden">
     <div class="row">
-      <b>📋 Logs <span class="info-ico" onclick="alert('Filter this account logs by group/chat, type (DM/GROUP), user, or time.')">ⓘ</span></b>
-      <input id="log_filter_where" placeholder="Filter group/chat..." oninput="renderAiLogs()" style="max-width:130px;">
-      <select id="log_filter_type" onchange="renderAiLogs()" style="max-width:105px;"><option value="">All types</option><option value="DM">DM</option><option value="GROUP">GROUP</option><option value="GROUP_AUTO">GROUP_AUTO</option></select>
-      <select id="log_filter_time" onchange="renderAiLogs()" style="max-width:100px;"><option value="all">All time</option><option value="today">Today</option></select>
-      <button onclick="loadAiLogs()">↻</button><button class="red" onclick="clearAiLogs()">Clear</button>
+      <b>📋 Logs <span class="info-ico" onclick="alert('Filter, star/shortlist, and export AI reply logs for the active account.')">ⓘ</span></b>
+      <input id="log_filter_where" placeholder="Group/user..." oninput="renderAiLogs()" style="max-width:120px;">
+      <select id="log_filter_type" onchange="renderAiLogs()" style="max-width:100px;"><option value="">All</option><option value="DM">DM</option><option value="GROUP">GROUP</option><option value="GROUP_AUTO">AUTO</option></select>
+      <select id="log_filter_time" onchange="renderAiLogs()" style="max-width:95px;"><option value="all">All time</option><option value="today">Today</option></select>
+      <label style="font-size:12px;"><input type="checkbox" id="log_filter_star" onchange="renderAiLogs()"> ★ Only</label>
+      <button onclick="loadAiLogs()">↻</button>
+      <button onclick="exportAiLogsCsv()">CSV</button>
+      <button class="red" onclick="clearAiLogs()">Clear</button>
     </div>
     <div id="ai_logs_box" class="log-box"></div>
   </div>
@@ -216,7 +242,7 @@
   <div class="card">
     <div class="sec-hdr" onclick="toggleSection('sec_saves')"><span>💾 Archives (<span id="save_count">0</span>)</span><span>▾</span></div>
     <div id="sec_saves" class="sec-body hidden">
-      <div class="row"><button onclick="mergeCheckedSaves()">Merge</button><button onclick="downloadBackupJson()">Backup JSON</button></div>
+      <div class="row"><button onclick="mergeCheckedSaves()">Merge</button></div>
       <div id="saves_list"></div>
     </div>
   </div>
@@ -321,16 +347,20 @@ async function loadAccountAiConfig(){
   document.getElementById("grp_force_ids").value=(g.force_group_ids||[]).join(","); document.getElementById("grp_ai_prompt").value=g.custom_prompt||'';
   document.getElementById("ai_gap").value=c.min_reply_gap_sec||15; document.getElementById("ai_max_hr").value=c.max_replies_per_hour||60; document.getElementById("ai_words").value=c.max_reply_words||18;
   document.getElementById("ai_emoji_pct").value=Math.round((c.emoji_chance||0.25)*100); document.getElementById("ai_sticker_pct").value=Math.round((c.sticker_chance||0.12)*100); document.getElementById("ai_dur").value=c.duration_minutes||60;
+  document.getElementById("ai_blacklist").value=(c.blacklist_users||[]).join(","); document.getElementById("ai_whitelist").value=(c.whitelist_users||[]).join(","); document.getElementById("ai_keywords").value=JSON.stringify(c.keyword_triggers||{});
   document.getElementById("ai_strip_punct").checked=c.strip_ai_punctuation!==false; document.getElementById("ai_typing").checked=c.typing_simulation!==false; document.getElementById("ai_lang").checked=c.reply_language_match!==false; document.getElementById("ai_quiet").checked=!!c.quiet_hours_enabled;
 }
 async function saveAccountAiConfig(){
   if(!activeAccountId) return;
-  let dmOv={}; try{dmOv=JSON.parse(document.getElementById("dm_ai_overrides").value||"{}");}catch{return setStatus("Bad overrides JSON");}
+  let dmOv={}, kw={};
+  try{dmOv=JSON.parse(document.getElementById("dm_ai_overrides").value||"{}");}catch{return setStatus("Bad overrides JSON");}
+  try{kw=JSON.parse(document.getElementById("ai_keywords").value||"{}");}catch{return setStatus("Bad keywords JSON");}
   await fetch(`/api/ai/account/${activeAccountId}/config`,{method:"POST",headers:authHeaders(),body:JSON.stringify({
     dm_ai:{enabled:document.getElementById("dm_ai_on").checked,mode:document.getElementById("dm_ai_mode").value,persona_id:document.getElementById("dm_ai_persona").value,fixed_messages:document.getElementById("dm_ai_fixed").value.split("\n").map(x=>x.trim()).filter(Boolean),custom_prompt:document.getElementById("dm_ai_prompt").value,user_style_overrides:dmOv},
     group_ai:{enabled:document.getElementById("grp_ai_on").checked,mode:document.getElementById("grp_ai_mode").value,persona_id:document.getElementById("grp_ai_persona").value,never_send_links:document.getElementById("grp_never_links").checked,gradual_bio_promo:document.getElementById("grp_bio_promo").checked,promo_after_msgs:Number(document.getElementById("grp_promo_after").value)||4,reply_random_group_msg:document.getElementById("grp_rand_reply").checked,force_group_talk:document.getElementById("grp_force_talk").checked,force_group_interval_sec:Number(document.getElementById("grp_force_int").value)||180,force_group_ids:document.getElementById("grp_force_ids").value.split(",").map(x=>Number(x.trim())).filter(Boolean),custom_prompt:document.getElementById("grp_ai_prompt").value},
     duration_minutes:Number(document.getElementById("ai_dur").value)||60,min_reply_gap_sec:Number(document.getElementById("ai_gap").value)||15,max_replies_per_hour:Number(document.getElementById("ai_max_hr").value)||60,max_reply_words:Number(document.getElementById("ai_words").value)||18,
     emoji_chance:(Number(document.getElementById("ai_emoji_pct").value)||0)/100,sticker_chance:(Number(document.getElementById("ai_sticker_pct").value)||0)/100,
+    blacklist_users:document.getElementById("ai_blacklist").value.split(",").map(x=>x.trim()).filter(Boolean),whitelist_users:document.getElementById("ai_whitelist").value.split(",").map(x=>x.trim()).filter(Boolean),keyword_triggers:kw,
     strip_ai_punctuation:document.getElementById("ai_strip_punct").checked,typing_simulation:document.getElementById("ai_typing").checked,reply_language_match:document.getElementById("ai_lang").checked,quiet_hours_enabled:document.getElementById("ai_quiet").checked
   })});
   setStatus("Saved AI config.");
@@ -340,12 +370,21 @@ async function stopAiForAccount(){ await fetch(`/api/ai/stop/${activeAccountId}`
 
 async function loadAiLogs(){ if(!activeAccountId) return; const r=await fetch(`/api/ai/logs/${activeAccountId}`,{headers:authHeaders()}); if(!r.ok) return; aiLogsCache=(await r.json()).logs||[]; renderAiLogs(); }
 function renderAiLogs(){
-  const w=(document.getElementById("log_filter_where").value||"").toLowerCase().trim(), t=document.getElementById("log_filter_type").value, tm=document.getElementById("log_filter_time").value;
+  const w=(document.getElementById("log_filter_where").value||"").toLowerCase().trim(), t=document.getElementById("log_filter_type").value, tm=document.getElementById("log_filter_time").value, starOnly=document.getElementById("log_filter_star").checked;
   const today=new Date().toISOString().slice(0,10);
-  const rows=aiLogsCache.filter(l=>(!t||l.type===t)&&(!w||`${l.where} ${l.user}`.toLowerCase().includes(w))&&(tm!=="today"||(l.time||"").startsWith(today)));
-  document.getElementById("ai_logs_box").innerHTML=rows.map(l=>`<div class="log-item"><b>[${l.time}] ${l.type}</b> • ${l.where} → <i>${l.user}</i> (${l.persona}/${l.style})<br><span class="meta">In: ${l.incoming||'-'}</span><br><span style="color:${l.status==='SENT'?'#69f0ae':'#ff6e6e'}">${l.reply||l.error}</span></div>`).join("")||"No logs.";
+  const rows=aiLogsCache.filter(l=>(!t||l.type===t)&&(!starOnly||l.starred)&&(!w||`${l.where} ${l.user}`.toLowerCase().includes(w))&&(tm!=="today"||(l.time||"").startsWith(today)));
+  document.getElementById("ai_logs_box").innerHTML=rows.map(l=>`<div class="log-item ${l.starred?'starred':''}"><div><b>[${l.time}] ${l.type}</b> • ${l.where} → <i>${l.user}</i> (${l.persona}/${l.style})<br><span class="meta">In: ${l.incoming||'-'}</span><br><span style="color:${l.status==='SENT'?'#69f0ae':'#ff6e6e'}">${l.reply||l.error}</span></div><button style="flex:0" onclick="toggleStarLog('${l.id}')">${l.starred?'★':'☆'}</button></div>`).join("")||"No logs.";
 }
+async function toggleStarLog(logId){ await fetch(`/api/ai/logs/${activeAccountId}/${logId}/star`,{method:"POST",headers:authHeaders()}); await loadAiLogs(); }
+function exportAiLogsCsv(){ if(!activeAccountId) return; fetch(`/api/ai/logs/${activeAccountId}/export-csv`,{headers:{"Authorization":"Bearer "+token}}).then(r=>r.blob()).then(b=>{const u=URL.createObjectURL(b),a=document.createElement("a");a.href=u;a.download=`ai_logs_${activeAccountId}.csv`;a.click();URL.revokeObjectURL(u);}); }
 async function clearAiLogs(){ await fetch(`/api/ai/logs/${activeAccountId}`,{method:"DELETE",headers:authHeaders()}); await loadAiLogs(); }
+
+async function restoreBackupJson(inp){
+  const f=inp.files&&inp.files[0]; if(!f) return;
+  const bundle=JSON.parse(await f.text());
+  const r=await fetch("/api/backup/import",{method:"POST",headers:authHeaders(),body:JSON.stringify({bundle})});
+  setStatus(r.ok?"Backup restored!":"Restore failed");
+}
 
 async function pollBackground(){
   try{
@@ -379,7 +418,7 @@ function renderUsers(){ const l=getFilteredUsers(), tot=(currentSections.all||[]
 async function saveShortlistAsNewArchive(){ if(!currentSaveId) return; await fetch("/api/saves/shortlist-copy",{method:"POST",headers:authHeaders(),body:JSON.stringify({source_save_id:currentSaveId,section:activeTab,user_ids:[...shortlistIds]})}); await loadSaves(); }
 async function removeFilteredUsers(){ if(!currentSaveId) return; const ids=getFilteredUsers().map(u=>u.id); if(!ids.length||!confirm(`Remove ${ids.length}?`)) return; const r=await fetch(`/api/saves/${currentSaveId}/remove-filtered`,{method:"POST",headers:authHeaders(),body:JSON.stringify({section:activeTab,remove_ids:ids})}); const d=await r.json(); if(r.ok){currentSections=d.sections;renderSections();await loadSaves();} }
 async function downloadFile(fmt){ if(!currentSaveId) return; const r=await fetch(`/api/saves/${currentSaveId}/download-${fmt}?section=${activeTab}`,{headers:{"Authorization":"Bearer "+token}}); const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download=`tg_${activeTab}.${fmt}`;a.click();URL.revokeObjectURL(u); }
-async function downloadBackupJson(){ const r=await fetch("/api/backup/export",{headers:{"Authorization":"Bearer "+token}}); const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download="tg_scraper_backup_v6.json";a.click();URL.revokeObjectURL(u); }
+async function downloadBackupJson(){ const r=await fetch("/api/backup/export",{headers:{"Authorization":"Bearer "+token}}); const u=URL.createObjectURL(await r.blob()),a=document.createElement("a");a.href=u;a.download="tg_scraper_backup_v7.json";a.click();URL.revokeObjectURL(u); }
 function addMessage(){ const v=document.getElementById("msg_input").value.trim(); if(!v) return; messages.push(v); localStorage.setItem("tg_msgs",JSON.stringify(messages)); document.getElementById("msg_input").value=""; renderMessages(); }
 function renderMessages(){ document.getElementById("msgs_list").innerHTML=messages.map((m,i)=>`<span class="badge">${m} <button style="padding:1px 4px" onclick="messages.splice(${i},1);localStorage.setItem('tg_msgs',JSON.stringify(messages));renderMessages()">×</button></span>`).join(" "); }
 initAuth();

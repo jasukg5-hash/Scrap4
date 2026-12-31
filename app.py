@@ -26,7 +26,6 @@ from telethon.tl.types import (
     ChannelParticipantsAdmins,
     InputPeerChannel,
     InputPeerEmpty,
-    InputStickerSetEmpty,
     PeerChannel,
     User,
     UserStatusLastMonth,
@@ -51,7 +50,7 @@ ENV_API_HASH = os.environ.get("API_HASH", "")
 ENV_TG_SESSION = os.environ.get("TG_SESSION", "")
 ENV_APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 
-app = FastAPI(title="TG Scraper Pro v6")
+app = FastAPI(title="TG Scraper Pro v7")
 
 PENDING_LOGINS: dict[str, dict] = {}
 ACTIVE_TOKENS: dict[str, float] = {}
@@ -78,7 +77,7 @@ CHAT_MEMORY: dict[str, list[dict]] = {}
 GLOBAL_LAST_REPLY_TS: dict[str, float] = {}
 
 
-# --- STORAGE LAYER ---
+# --- STORAGE LAYER (PostgreSQL / Supabase + local JSON mirror) ---
 
 def _pg_conn():
     if not DATABASE_URL or not HAS_PSYCOPG2:
@@ -253,9 +252,11 @@ def get_account_ai_config(account_id: str) -> dict:
         "quiet_end_hour": 6,
         "max_replies_per_hour": 60,
         "ignore_bots_and_cmds": True,
-        "auto_react_emoji": False,
         "reply_language_match": True,
         "max_reply_words": 18,
+        "blacklist_users": [],
+        "whitelist_users": [],
+        "keyword_triggers": {},
     }
 
 
@@ -266,11 +267,13 @@ def save_account_ai_config(account_id: str, cfg: dict) -> None:
 
 
 def append_ai_reply_log(account_id: str, entry: dict) -> None:
+    entry.setdefault("id", f"log_{secrets.token_hex(5)}")
+    entry.setdefault("starred", False)
     all_logs = kv_get("account_ai_logs", {})
     logs = all_logs.get(account_id, [])
     logs.insert(0, entry)
-    if len(logs) > 400:
-        logs = logs[:400]
+    if len(logs) > 500:
+        logs = logs[:500]
     all_logs[account_id] = logs
     kv_set("account_ai_logs", all_logs)
 
@@ -501,7 +504,7 @@ async def generate_ai_reply(
 
     preferred_model = (api_cfg.get("gemini_model") or "gemini-helium").strip()
     models_to_try = [preferred_model]
-    for fb in ("gemini-helium", "gemini-3.5-flash-lite", "gemini-3.8-flash"):
+    for fb in ("gemini-helium", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash-lite"):
         if fb not in models_to_try:
             models_to_try.append(fb)
 
@@ -628,9 +631,11 @@ class AccountAiConfigUpdate(BaseModel):
     quiet_end_hour: int = 6
     max_replies_per_hour: int = 60
     ignore_bots_and_cmds: bool = True
-    auto_react_emoji: bool = False
     reply_language_match: bool = True
     max_reply_words: int = 18
+    blacklist_users: list[str] = Field(default_factory=list)
+    whitelist_users: list[str] = Field(default_factory=list)
+    keyword_triggers: dict[str, str] = Field(default_factory=dict)
 
 class AiStartRequest(BaseModel):
     account_id: str
@@ -676,6 +681,9 @@ class NoteRequest(BaseModel):
 class SyncStateRequest(BaseModel):
     clicked_ids: list[int] | None = None
     shortlist_ids: list[int] | None = None
+
+class BackupImportRequest(BaseModel):
+    bundle: dict
 
 
 def split_sections(users: list[dict], shortlist_ids: list[int] | None = None) -> dict:
@@ -745,7 +753,7 @@ async def run_auto_send_worker(req: AutoSendStartRequest):
         AUTO_SEND_STATE["running"] = False; AUTO_SEND_STATE["current_target"] = ""
 
 
-# --- DUAL AI WORKER (STRICT GAP + STICKERS/EMOJI + PER-ACCOUNT DATA) ---
+# --- DUAL AI WORKER ---
 
 async def run_ai_reply_worker(account_id: str, duration_minutes: int):
     acc = get_account_or_404(account_id)
@@ -790,20 +798,24 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                 if cfg.get("ignore_bots_and_cmds", True) and text.startswith("/"):
                     return
 
-                # Quiet hours check
+                uname = sender.username or ""
+                uid_str = str(sender.id)
+                bl = {x.lower().lstrip("@") for x in (cfg.get("blacklist_users") or [])}
+                wl = {x.lower().lstrip("@") for x in (cfg.get("whitelist_users") or [])}
+                if (uname.lower() in bl or uid_str in bl) and not (uname.lower() in wl or uid_str in wl):
+                    return
+
                 if cfg.get("quiet_hours_enabled"):
                     hr = datetime.now().hour
                     qs, qe = int(cfg.get("quiet_start_hour", 1)), int(cfg.get("quiet_end_hour", 6))
                     if (qs <= qe and qs <= hr < qe) or (qs > qe and (hr >= qs or hr < qe)):
                         return
 
-                # Hourly cap
                 now_t = time.time()
                 reply_timestamps[:] = [t for t in reply_timestamps if now_t - t < 3600]
                 if len(reply_timestamps) >= int(cfg.get("max_replies_per_hour", 60)):
                     return
 
-                # Per-user cooldown
                 if now_t - last_user_reply_ts.get(sender.id, 0) < int(cfg.get("cooldown_per_user_sec", 12)):
                     return
 
@@ -814,7 +826,6 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                     if not mentioned and random.random() > float(sub.get("random_reply_chance", 0.2)):
                         return
 
-                # Strict minimum gap between ANY two continuous replies on this account
                 min_gap = max(3, int(cfg.get("min_reply_gap_sec", 15)))
                 async with reply_lock:
                     elapsed = time.time() - GLOBAL_LAST_REPLY_TS.get(account_id, 0)
@@ -824,14 +835,13 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                         return
 
                     sname = f"{sender.first_name or ''}".strip() or "friend"
-                    uname = sender.username or ""
                     chat_obj = await event.get_chat()
                     chat_title = getattr(chat_obj, "title", None) or ("Private DM" if not is_group else str(event.chat_id))
 
                     personas = {p["id"]: p for p in get_account_personas(account_id)}
                     persona = personas.get(sub.get("persona_id")) or next(iter(personas.values()), {"name": acc_name, "behaviour": "friendly"})
                     overrides = {str(k).lower().lstrip("@"): v for k, v in (sub.get("user_style_overrides") or {}).items()}
-                    style_ov = overrides.get(uname.lower()) or overrides.get(str(sender.id)) or ""
+                    style_ov = overrides.get(uname.lower()) or overrides.get(uid_str) or ""
 
                     mem_key = f"{account_id}:{event.chat_id}:{sender.id}"
                     history = CHAT_MEMORY.setdefault(mem_key, [])
@@ -841,19 +851,27 @@ async def run_ai_reply_worker(account_id: str, duration_minutes: int):
                     bio_promo_hint = bool(is_group and sub.get("gradual_bio_promo") and conv_counts[mem_key] >= int(sub.get("promo_after_msgs", 4)))
                     allow_emoji = random.random() < float(cfg.get("emoji_chance", 0.25))
 
-                    reply_text, err = None, None
-                    if sub.get("mode") == "fixed":
-                        fmsgs = sub.get("fixed_messages") or ["hey check out the group link in my bio"]
-                        reply_text = humanize_text(resolve_spintax(fmsgs[fixed_idx % len(fmsgs)]), strip_punct=bool(cfg.get("strip_ai_punctuation", True)), never_links=never_links, allow_emoji=allow_emoji)
-                        fixed_idx += 1
-                    else:
-                        reply_text, err = await generate_ai_reply(
-                            user_text=text, sender_name=sname, persona=persona, style_override=style_ov,
-                            custom_prompt=sub.get("custom_prompt", ""), history=history, never_links=never_links,
-                            bio_promo_hint=bio_promo_hint, strip_punct=bool(cfg.get("strip_ai_punctuation", True)),
-                            allow_emoji=allow_emoji, max_words=int(cfg.get("max_reply_words", 18)),
-                            lang_match=bool(cfg.get("reply_language_match", True)),
-                        )
+                    # Check keyword triggers first
+                    kw_reply = None
+                    for kw, resp in (cfg.get("keyword_triggers") or {}).items():
+                        if kw.lower() in text.lower():
+                            kw_reply = humanize_text(resolve_spintax(resp), strip_punct=bool(cfg.get("strip_ai_punctuation", True)), never_links=never_links, allow_emoji=allow_emoji)
+                            break
+
+                    reply_text, err = kw_reply, None
+                    if not reply_text:
+                        if sub.get("mode") == "fixed":
+                            fmsgs = sub.get("fixed_messages") or ["hey check out the group link in my bio"]
+                            reply_text = humanize_text(resolve_spintax(fmsgs[fixed_idx % len(fmsgs)]), strip_punct=bool(cfg.get("strip_ai_punctuation", True)), never_links=never_links, allow_emoji=allow_emoji)
+                            fixed_idx += 1
+                        else:
+                            reply_text, err = await generate_ai_reply(
+                                user_text=text, sender_name=sname, persona=persona, style_override=style_ov,
+                                custom_prompt=sub.get("custom_prompt", ""), history=history, never_links=never_links,
+                                bio_promo_hint=bio_promo_hint, strip_punct=bool(cfg.get("strip_ai_punctuation", True)),
+                                allow_emoji=allow_emoji, max_words=int(cfg.get("max_reply_words", 18)),
+                                lang_match=bool(cfg.get("reply_language_match", True)),
+                            )
 
                     if err or not reply_text:
                         state["last_error"] = err or "Empty AI reply"
@@ -1128,6 +1146,28 @@ async def api_all_ai_status(): return {"states": AI_ACCOUNT_STATES}
 async def api_get_ai_logs(account_id: str):
     return {"logs": kv_get("account_ai_logs", {}).get(account_id, [])}
 
+@app.post("/api/ai/logs/{account_id}/{log_id}/star", dependencies=[Depends(require_auth)])
+async def api_star_ai_log(account_id: str, log_id: str):
+    all_logs = kv_get("account_ai_logs", {})
+    logs = all_logs.get(account_id, [])
+    for l in logs:
+        if l.get("id") == log_id:
+            l["starred"] = not bool(l.get("starred"))
+            break
+    all_logs[account_id] = logs
+    kv_set("account_ai_logs", all_logs)
+    return {"ok": True}
+
+@app.get("/api/ai/logs/{account_id}/export-csv", dependencies=[Depends(require_auth)])
+async def api_export_ai_logs_csv(account_id: str):
+    logs = kv_get("account_ai_logs", {}).get(account_id, [])
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["time", "type", "where", "user", "user_id", "persona", "style", "starred", "incoming", "reply", "status", "error"])
+    for l in logs:
+        w.writerow([l.get("time"), l.get("type"), l.get("where"), l.get("user"), l.get("user_id"), l.get("persona"), l.get("style"), l.get("starred"), l.get("incoming"), l.get("reply"), l.get("status"), l.get("error")])
+    return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="ai_logs_{account_id}.csv"'})
+
 @app.delete("/api/ai/logs/{account_id}", dependencies=[Depends(require_auth)])
 async def api_clear_ai_logs(account_id: str):
     all_logs = kv_get("account_ai_logs", {})
@@ -1310,4 +1350,12 @@ async def download_save_txt(save_id: str, section: str = "usernames"):
 @app.get("/api/backup/export", dependencies=[Depends(require_auth)])
 async def export_backup():
     bundle = {"api_config": get_api_config(), "account_personas": kv_get("account_personas", {}), "account_ai_configs": kv_get("account_ai_configs", {}), "account_ai_logs": kv_get("account_ai_logs", {}), "accounts": kv_get("accounts", []), "saved_scrapes": kv_get("saved_scrapes", []), "exported_at": datetime.now(timezone.utc).isoformat()}
-    return Response(content=json.dumps(bundle, ensure_ascii=False, indent=2), media_type="application/json", headers={"Content-Disposition": 'attachment; filename="tg_scraper_backup_v6.json"'})
+    return Response(content=json.dumps(bundle, ensure_ascii=False, indent=2), media_type="application/json", headers={"Content-Disposition": 'attachment; filename="tg_scraper_backup_v7.json"'})
+
+@app.post("/api/backup/import", dependencies=[Depends(require_auth)])
+async def import_backup(req: BackupImportRequest):
+    b = req.bundle or {}
+    for k in ("account_personas", "account_ai_configs", "account_ai_logs", "accounts", "saved_scrapes"):
+        if k in b:
+            kv_set(k, b[k])
+    return {"imported": True}
